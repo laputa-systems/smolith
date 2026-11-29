@@ -1,5 +1,5 @@
 Prefix: SMOL
-Next: 29
+Next: 31
 
 HTTP findings use the H12T prefix and stay in [docs/h12tiny/TODO.md](docs/h12tiny/TODO.md). Their numbers are unchanged.
 
@@ -93,6 +93,24 @@ HTTP findings use the H12T prefix and stay in [docs/h12tiny/TODO.md](docs/h12tin
 - **Fix with:** none
 - **Effort:** M
 
+### SMOL-28 · P3 · unbuffered_stream body_test fails under host load
+
+- **Area:** Hyper tests
+- **Where:** crates/laputa-hyper-futures-lite/tests/unbuffered_stream.rs (body_test), crates/laputa-hyper-futures-lite/tests/h1_server/fixture.rs:106
+- **Problem:** `sh scripts/verify-protocols.sh --suite hyper-tests` failed once with "Chunk timeout: chunk took longer than 200ms" while the host ran a Chromium build and a browser; the same suite passed on the immediate rerun and inside `make test`. The fixture bounds each chunk by wall time, so a busy scheduler fails a correct client.
+- **Recommendation:** Replace the 200 ms wall-clock bound with a deadline the test controls, or a bound large enough that only a lost wakeup trips it, and check it by running the suite under CPU contention. Acceptance: the suite passes 20 times in a row on a loaded host.
+- **Fix with:** test-audit
+- **Effort:** S
+
+### SMOL-29 · P3 · h12tiny-client-sync: expose a certificate verifier hook and the first TLS record
+
+- **Area:** HTTP client TLS
+- **Where:** h12tiny-client-sync tls, h12tiny-tls-system
+- **Problem:** ctrs client must report TLS failures in Go crypto/tls and x509 wording to match the Docker CLI (ctrs CTRS-150). On macOS the platform verifier hides the certificate at verification time, so the name-mismatch and untrusted-chain wording cannot be built; and on a direct HTTPS connection ctrs cannot see the first bytes of a non-TLS answer, so it cannot tell Go first record does not look like a TLS handshake from an HTTP answer.
+- **Recommendation:** Add a verifier hook that receives the presented chain and the platform verdict, and surface the first record bytes on a handshake failure; ctrs then maps them to Go wording without depending on h12tiny-tls-system directly.
+- **Fix with:** api-surface-and-module-boundaries
+- **Effort:** M
+
 ### SMOL-17 · P4 · Lint baseline: the Hyper fork inherits the upstream clippy restriction group and make lint reports about 2,400 diagnostics
 
 - **Area:** lint baseline
@@ -129,12 +147,12 @@ HTTP findings use the H12T prefix and stay in [docs/h12tiny/TODO.md](docs/h12tin
 - **Fix with:** dead-code-archaeology
 - **Effort:** S
 
-### SMOL-28 · P3 · unbuffered_stream body_test fails under host load
+### SMOL-30 · P4 · h12tiny-client-sync: CONNECT tunnel API for proxied requests
 
-- **Area:** Hyper tests
-- **Where:** crates/laputa-hyper-futures-lite/tests/unbuffered_stream.rs (body_test), crates/laputa-hyper-futures-lite/tests/h1_server/fixture.rs:106
-- **Problem:** `sh scripts/verify-protocols.sh --suite hyper-tests` failed once with "Chunk timeout: chunk took longer than 200ms" while the host ran a Chromium build and a browser; the same suite passed on the immediate rerun and inside `make test`. The fixture bounds each chunk by wall time, so a busy scheduler fails a correct client.
-- **Recommendation:** Replace the 200 ms wall-clock bound with a deadline the test controls, or a bound large enough that only a lost wakeup trips it, and check it by running the suite under CPU contention. Acceptance: the suite passes 20 times in a row on a loaded host.
-- **Fix with:** test-audit
-- **Effort:** S
+- **Area:** HTTP client proxies
+- **Where:** h12tiny-client-sync
+- **Problem:** ctrs added HTTP(S)_PROXY support (ctrs CTRS-149) and had to frame HTTP/1.1 itself for CONNECT through a proxy because the client has no tunnel API.
+- **Recommendation:** Offer a CONNECT tunnel (http and https proxies) that yields a stream the client then speaks TLS and HTTP over.
+- **Fix with:** api-surface-and-module-boundaries
+- **Effort:** M
 
