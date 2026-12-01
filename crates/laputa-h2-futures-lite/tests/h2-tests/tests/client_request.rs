@@ -2379,3 +2379,44 @@ fn frame_on_pending_open_stream_is_conn_error() {
     }
     });
 }
+
+#[test]
+fn request_priority_is_written_in_the_headers_payload() {
+    h2_support::run(async {
+    h2_support::trace_init!();
+    let (io, mut srv) = mock::new();
+
+    let srv = async move {
+        let settings = srv.assert_client_handshake().await;
+        assert_default_settings!(settings);
+        srv.recv_frame(
+            frames::headers(1)
+                .request("GET", "https://http2.akamai.com/")
+                .priority(StreamId::ZERO, 0x92, true)
+                .eos(),
+        )
+        .await;
+        srv.send_frame(frames::headers(1).response(200).eos()).await;
+    };
+
+    let h2 = async move {
+        let (mut client, h2) = client::handshake(io).await.unwrap();
+        smol::spawn(async move {
+            let request = Request::builder()
+                .uri("https://http2.akamai.com/")
+                .extension(h2::ext::Priority::new(h2::StreamId::ZERO, 0x92, true))
+                .body(())
+                .unwrap();
+            let _res = client
+                .send_request(request, true)
+                .unwrap()
+                .0
+                .await
+                .expect("request");
+        })
+        .detach();
+        h2.await.expect("h2");
+    };
+    join(srv, h2).await;
+    });
+}
