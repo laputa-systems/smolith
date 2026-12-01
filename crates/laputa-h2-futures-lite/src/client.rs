@@ -304,6 +304,7 @@ pub struct PushPromises {
 /// ```
 #[derive(Clone, Debug)]
 pub struct Builder {
+    index_content_length: bool,
     /// Time to keep locally reset streams around before reaping.
     reset_stream_duration: Duration,
 
@@ -656,6 +657,7 @@ impl Builder {
     /// ```
     pub fn new() -> Builder {
         Builder {
+            index_content_length: false,
             max_send_buffer_size: proto::DEFAULT_MAX_SEND_BUFFER_SIZE,
             reset_stream_duration: Duration::from_secs(proto::DEFAULT_RESET_STREAM_SECS),
             reset_stream_max: proto::DEFAULT_RESET_STREAM_MAX,
@@ -667,6 +669,13 @@ impl Builder {
             local_max_error_reset_streams: Some(proto::DEFAULT_LOCAL_RESET_COUNT_MAX),
             data_frame_budget: proto::DataFrameBudget::Auto,
         }
+    }
+
+    /// Enables dynamic HPACK indexing for non-sensitive Content-Length values.
+    /// The default is disabled. Sensitive values are never indexed.
+    pub fn index_content_length(&mut self) -> &mut Self {
+        self.index_content_length = true;
+        self
     }
 
     /// Indicates the initial window size (in octets) for stream-level
@@ -1337,6 +1346,7 @@ where
 
         // Create the codec
         let mut codec = Codec::new(io);
+        codec.index_content_length(builder.index_content_length);
 
         if let Some(max) = builder.settings.max_frame_size() {
             codec.set_max_recv_frame_size(max as usize);
