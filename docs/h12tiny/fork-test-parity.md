@@ -12,14 +12,14 @@ rows and do not inflate inherited counts.
 
 | Fork | Suite | Source file | Reference count | Ported | Excluded | Status | Command | Covering test |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| h2 | library | `src/**/*.rs` | 448 | 447 | 0 | ported | `cargo test --manifest-path crates/laputa-h2-futures-lite/Cargo.toml --lib` | self |
+| h2 | library | `src/**/*.rs` | 451 | 450 | 0 | ported | `cargo test --manifest-path crates/laputa-h2-futures-lite/Cargo.toml --lib` | self |
 | h2 | flow-control futures regression | `tests/flow_control_futures.rs` | 1 | 1 | 0 | ported | `cargo test --manifest-path crates/laputa-h2-futures-lite/Cargo.toml --test flow_control_futures` | self |
 | h2 | h2-tests ping_pong | `tests/h2-tests/tests/ping_pong.rs` | 5 | 5 | 0 | ported | `cargo test -p h2-tests --test ping_pong` | - |
 | h2 | h2-tests codec_write | `tests/h2-tests/tests/codec_write.rs` | 4 | 4 | 0 | ported | `cargo test -p h2-tests --test codec_write` | - |
 | h2 | h2-tests flow_control | `tests/h2-tests/tests/flow_control.rs` | 53 | 53 | 0 | ported | `cargo test -p h2-tests --test flow_control` | - |
 | h2 | h2-tests stream_states | `tests/h2-tests/tests/stream_states.rs` | 36 | 36 | 0 | ported | `cargo test -p h2-tests --test stream_states` | - |
 | h2 | h2-tests server | `tests/h2-tests/tests/server.rs` | 46 | 46 | 0 | ported | `cargo test -p h2-tests --test server` | - |
-| h2 | h2-tests client_request | `tests/h2-tests/tests/client_request.rs` | 47 | 47 | 0 | ported | `cargo test -p h2-tests --test client_request` | - |
+| h2 | h2-tests client_request | `tests/h2-tests/tests/client_request.rs` | 48 | 48 | 0 | ported | `cargo test -p h2-tests --test client_request` | - |
 | h2 | h2-tests codec_read | `tests/h2-tests/tests/codec_read.rs` | 15 | 15 | 0 | ported | `cargo test -p h2-tests --test codec_read` | self |
 | h2 | h2-tests informational_responses | `tests/h2-tests/tests/informational_responses.rs` | 7 | 7 | 0 | ported | `cargo test -p h2-tests --test informational_responses` | self |
 | h2 | h2-tests prioritization | `tests/h2-tests/tests/prioritization.rs` | 7 | 7 | 0 | ported | `cargo test -p h2-tests --test prioritization` | self |
@@ -37,7 +37,7 @@ rows and do not inflate inherited counts.
 | hyper | server | `tests/server.rs` | 99 | 99 | 0 | ported | `cargo test --manifest-path crates/laputa-hyper-futures-lite/Cargo.toml --features full --test server` | - |
 | hyper | integration | `tests/integration.rs` | 14 | 14 | 0 | ported | `cargo test --manifest-path crates/laputa-hyper-futures-lite/Cargo.toml --features full --test integration` | - |
 | hyper | HTTP/1 wire profile | `tests/h1_wire_profile.rs` | 11 | 11 | 0 | ported | `cargo test --manifest-path crates/laputa-hyper-futures-lite/Cargo.toml --features full --test h1_wire_profile` | self |
-| fastwebsockets | fastwebsockets | `crates/laputa-fastwebsockets-futures-lite` | 40 | 40 | 0 | ported | `cargo test --manifest-path crates/laputa-fastwebsockets-futures-lite/Cargo.toml --locked --all-features` | self |
+| fastwebsockets | fastwebsockets | `crates/laputa-fastwebsockets-futures-lite` | 44 | 44 | 0 | ported | `cargo test --manifest-path crates/laputa-fastwebsockets-futures-lite/Cargo.toml --locked --all-features` | self |
 
 Exclusion reasons:
 
@@ -109,7 +109,9 @@ The fork corpus is the ledger denominator when it differs from upstream:
   (46 versus 45).
 - `stream_states.rs` adds `recv_end_stream_survives_go_away` and
   `recv_end_stream_survives_eof` (36 versus 34).
-- The fork library has 447 tests versus 445 upstream.
+- The fork library has 450 tests versus 445 upstream, excluding its one ignored test.
+- `client_request.rs` adds `request_priority_is_written_in_the_headers_payload` (48 versus 47).
+- Fastwebsockets adds four tests for the reserved1 frame bit (44 versus 40).
 - The Hyper library has 138 tests versus 133 upstream; `common/io/compat`
   adds shutdown normalization regressions, and `proto::h1::role` adds strict
   request-framing regressions.
