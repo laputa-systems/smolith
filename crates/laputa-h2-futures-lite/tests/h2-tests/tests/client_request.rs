@@ -729,7 +729,7 @@ fn connection_close_notifies_response_future() {
                 .0
                 .await;
             let err = res.expect_err("response");
-            assert_eq!(err.to_string(), "stream closed because of a broken pipe");
+            assert_eq!(err.get_io().expect("a connection EOF").kind(), io::ErrorKind::UnexpectedEof);
         };
         join(async move { conn.await.expect("conn") }, req).await;
     };
@@ -770,7 +770,7 @@ fn connection_close_notifies_client_poll_ready() {
                 .0
                 .await;
             let err = res.expect_err("response");
-            assert_eq!(err.to_string(), "stream closed because of a broken pipe");
+            assert_eq!(err.get_io().expect("a connection EOF").kind(), io::ErrorKind::UnexpectedEof);
         };
 
         let (connection, ()) = futures::future::join(conn, req).await;
@@ -779,10 +779,7 @@ fn connection_close_notifies_client_poll_ready() {
         let err = poll_fn(move |cx| client.poll_ready(cx))
             .await
             .expect_err("poll_ready");
-        assert_eq!(
-            err.to_string(),
-            "connection closed because of a broken pipe"
-        );
+        assert_eq!(err.get_io().expect("a connection EOF").kind(), io::ErrorKind::UnexpectedEof);
     };
 
     join(srv, client).await;
