@@ -16,7 +16,6 @@ RUN apk add --no-cache \
     libgcc=15.2.0-r5 \
     musl-dev=1.2.6-r3 \
     nginx \
-    openssl=3.5.9-r1 \
     pkgconf=2.5.1-r0 \
     procps \
     sqlite \
