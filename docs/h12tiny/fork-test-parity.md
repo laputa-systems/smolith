@@ -12,14 +12,14 @@ rows and do not inflate inherited counts.
 
 | Fork | Suite | Source file | Reference count | Ported | Excluded | Status | Command | Covering test |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| h2 | library | `src/**/*.rs` | 451 | 450 | 0 | ported | `cargo test --manifest-path crates/laputa-h2-futures-lite/Cargo.toml --lib` | self |
+| h2 | library | `src/**/*.rs` | 452 | 451 | 0 | ported | `cargo test --manifest-path crates/laputa-h2-futures-lite/Cargo.toml --lib` | self |
 | h2 | flow-control futures regression | `tests/flow_control_futures.rs` | 1 | 1 | 0 | ported | `cargo test --manifest-path crates/laputa-h2-futures-lite/Cargo.toml --test flow_control_futures` | self |
 | h2 | h2-tests ping_pong | `tests/h2-tests/tests/ping_pong.rs` | 5 | 5 | 0 | ported | `cargo test -p h2-tests --test ping_pong` | - |
 | h2 | h2-tests codec_write | `tests/h2-tests/tests/codec_write.rs` | 4 | 4 | 0 | ported | `cargo test -p h2-tests --test codec_write` | - |
 | h2 | h2-tests flow_control | `tests/h2-tests/tests/flow_control.rs` | 53 | 53 | 0 | ported | `cargo test -p h2-tests --test flow_control` | - |
 | h2 | h2-tests stream_states | `tests/h2-tests/tests/stream_states.rs` | 36 | 36 | 0 | ported | `cargo test -p h2-tests --test stream_states` | - |
 | h2 | h2-tests server | `tests/h2-tests/tests/server.rs` | 46 | 46 | 0 | ported | `cargo test -p h2-tests --test server` | - |
-| h2 | h2-tests client_request | `tests/h2-tests/tests/client_request.rs` | 48 | 48 | 0 | ported | `cargo test -p h2-tests --test client_request` | - |
+| h2 | h2-tests client_request | `tests/h2-tests/tests/client_request.rs` | 51 | 51 | 0 | ported | `cargo test -p h2-tests --test client_request` | - |
 | h2 | h2-tests codec_read | `tests/h2-tests/tests/codec_read.rs` | 15 | 15 | 0 | ported | `cargo test -p h2-tests --test codec_read` | self |
 | h2 | h2-tests informational_responses | `tests/h2-tests/tests/informational_responses.rs` | 7 | 7 | 0 | ported | `cargo test -p h2-tests --test informational_responses` | self |
 | h2 | h2-tests prioritization | `tests/h2-tests/tests/prioritization.rs` | 7 | 7 | 0 | ported | `cargo test -p h2-tests --test prioritization` | self |
@@ -109,8 +109,8 @@ The fork corpus is the ledger denominator when it differs from upstream:
   (46 versus 45).
 - `stream_states.rs` adds `recv_end_stream_survives_go_away` and
   `recv_end_stream_survives_eof` (36 versus 34).
-- The fork library has 450 tests versus 445 upstream, excluding its one ignored test.
-- `client_request.rs` adds `request_priority_is_written_in_the_headers_payload` (48 versus 47).
+- The fork library has 451 tests versus 445 upstream, excluding its one ignored test.
+- `client_request.rs` has 51 tests versus 47 upstream. The four local cases cover request priority, received frame byte counts, and two content-length compatibility behaviors.
 - Fastwebsockets adds four tests for the reserved1 frame bit (44 versus 40).
 - The Hyper library has 138 tests versus 133 upstream; `common/io/compat`
   adds shutdown normalization regressions, and `proto::h1::role` adds strict
