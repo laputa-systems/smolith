@@ -923,7 +923,7 @@ mod tests {
         let accept = prepared.accept().to_owned();
         let (script, _) = Script::new(move |_| {
             let mut bytes = with_headers(&accept, "Sec-WebSocket-Extensions: permessage-deflate\r\n");
-            bytes.extend_from_slice(b"\xc1\x02\x01\x02");
+            bytes.extend_from_slice(b"\xc1\x02\x01\x02\x82\x81\x01\x02\x03\x04\x79");
             bytes
         });
         let (connection, outcome) = futures_lite::future::block_on(prepared.connect_raw(script)).unwrap();
@@ -934,6 +934,9 @@ mod tests {
         assert!(frame.rsv1());
         assert_eq!(frame.opcode, fastwebsockets::OpCode::Text);
         assert_eq!(&*frame.payload, &[1, 2]);
+        assert!(!frame.is_masked());
+        let frame = futures_lite::future::block_on(reader.read_frame(&mut |_| async { Ok::<(), io::Error>(()) })).unwrap();
+        assert!(frame.is_masked());
     }
 
     #[test]
