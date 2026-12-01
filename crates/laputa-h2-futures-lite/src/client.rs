@@ -345,6 +345,8 @@ pub struct Builder {
     ///
     /// When this gets exhausted, we issue a GOAWAY with `ENHANCE_YOUR_CALM`.
     data_frame_budget: proto::DataFrameBudget,
+
+    allow_response_content_length_mismatch: bool,
 }
 
 #[derive(Debug)]
@@ -666,7 +668,18 @@ impl Builder {
             stream_id: 1.into(),
             local_max_error_reset_streams: Some(proto::DEFAULT_LOCAL_RESET_COUNT_MAX),
             data_frame_budget: proto::DataFrameBudget::Auto,
+            allow_response_content_length_mismatch: false,
         }
+    }
+
+    /// Allows response bodies to differ from their declared content length.
+    ///
+    /// This does not change header validation, HTTP/2 framing, or responses to
+    /// HEAD requests, informational responses, or 204 and 304 responses.
+    /// Disabled by default.
+    pub fn allow_response_content_length_mismatch(&mut self) -> &mut Self {
+        self.allow_response_content_length_mismatch = true;
+        self
     }
 
     /// Indicates the initial window size (in octets) for stream-level
@@ -1363,6 +1376,7 @@ where
                 local_error_reset_streams_max: builder.local_max_error_reset_streams,
                 settings: builder.settings,
                 data_frame_budget: builder.data_frame_budget,
+                allow_response_content_length_mismatch: builder.allow_response_content_length_mismatch,
             },
         );
         let send_request = SendRequest {

@@ -1559,6 +1559,7 @@ fn validate_multiple_content_length_headers() {
     h2_support::run(async {
     h2_support::trace_init!();
 
+    for allow in [false, true] {
     for method in &["GET", "HEAD"] {
         for (values, valid) in &[
             (["2", "2", "2"], true),
@@ -1591,7 +1592,9 @@ fn validate_multiple_content_length_headers() {
                 }
             };
             let h2 = async move {
-                let (mut client, conn) = client::handshake(io).await.unwrap();
+                let mut builder = client::Builder::new();
+                if allow { builder.allow_response_content_length_mismatch(); }
+                let (mut client, conn) = builder.handshake::<_, Bytes>(io).await.unwrap();
                 smol::spawn(async move { conn.await.expect("connection failed") }).detach();
                 let request = Request::builder()
                     .method(*method)
@@ -1614,6 +1617,77 @@ fn validate_multiple_content_length_headers() {
             join(srv, h2).await;
         }
     }
+    }
+    });
+}
+
+#[test]
+fn response_content_length_mismatch_compatibility() {
+    h2_support::run(async {
+        for allow in [false, true] {
+            for payload in ["1234567890123456789012345678901", "123456789012345678901234567890123"] {
+                let (io, mut srv) = mock::new();
+                let server = async move {
+                    let settings = srv.assert_client_handshake().await;
+                    assert_default_settings!(settings);
+                    srv.recv_frame(frames::headers(1).request("GET", "https://example.com/").eos()).await;
+                    srv.send_frame(frames::headers(1).response(200).field("content-length", 32)).await;
+                    srv.send_frame(frames::data(1, payload).eos()).await;
+                    if !allow {
+                        srv.recv_frame(frames::reset(1).protocol_error()).await;
+                    }
+                };
+                let client = async move {
+                    let mut builder = client::Builder::new();
+                    if allow { builder.allow_response_content_length_mismatch(); }
+                    let (mut client, connection) = builder.handshake::<_, Bytes>(io).await.unwrap();
+                    let connection_task = smol::spawn(connection);
+                    let request = Request::builder().uri("https://example.com/").body(()).unwrap();
+                    let (response, _) = client.send_request(request, true).unwrap();
+                    let mut body = response.await.unwrap().into_body();
+                    if allow {
+                        assert_eq!(body.data().await.unwrap().unwrap(), payload);
+                        assert!(body.data().await.is_none());
+                    } else {
+                        assert_eq!(body.data().await.unwrap().unwrap_err().reason(), Some(Reason::PROTOCOL_ERROR));
+                    }
+                    drop(body);
+                    drop(client);
+                    connection_task.await.unwrap();
+                };
+                join(server, client).await;
+            }
+        }
+    });
+}
+
+#[test]
+fn response_content_length_compatibility_preserves_bodyless_rules() {
+    h2_support::run(async {
+        for (method, status) in [("HEAD", 200), ("GET", 204), ("GET", 304)] {
+            let (io, mut srv) = mock::new();
+            let server = async move {
+                srv.assert_client_handshake().await;
+                srv.recv_frame(frames::headers(1).request(method, "https://example.com/").eos()).await;
+                srv.send_frame(frames::headers(1).response(status).field("content-length", 2)).await;
+                srv.send_frame(frames::data(1, "x").eos()).await;
+                srv.recv_frame(frames::reset(1).protocol_error()).await;
+            };
+            let client = async move {
+                let (mut client, connection) = client::Builder::new()
+                    .allow_response_content_length_mismatch()
+                    .handshake::<_, Bytes>(io).await.unwrap();
+                let connection_task = smol::spawn(connection);
+                let request = Request::builder().method(method).uri("https://example.com/").body(()).unwrap();
+                let (response, _) = client.send_request(request, true).unwrap();
+                let mut body = response.await.unwrap().into_body();
+                assert_eq!(body.data().await.unwrap().unwrap_err().reason(), Some(Reason::PROTOCOL_ERROR));
+                drop(body);
+                drop(client);
+                connection_task.await.unwrap();
+            };
+            join(server, client).await;
+        }
     });
 }
 
