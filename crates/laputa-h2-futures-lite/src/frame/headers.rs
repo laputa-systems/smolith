@@ -312,8 +312,7 @@ impl<T> From<Headers> for Frame<T> {
     }
 }
 
-/// Decodes a HEADERS frame payload into its fields in the order the peer
-/// encoded them.
+/// Decodes a HEADERS frame payload into its fields in wire order.
 ///
 /// Re-exported as [`crate::decode_headers`].
 ///
