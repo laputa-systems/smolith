@@ -315,6 +315,8 @@ impl<T> From<Headers> for Frame<T> {
 /// Decodes a HEADERS frame payload into its fields in the order the peer
 /// encoded them.
 ///
+/// Re-exported as [`crate::decode_headers`].
+///
 /// `flags` is the frame's flags octet, which says whether the payload opens
 /// with a five-octet priority prefix and whether it ends with padding.
 /// Pseudo-header names keep their leading colon. The block is decoded against
