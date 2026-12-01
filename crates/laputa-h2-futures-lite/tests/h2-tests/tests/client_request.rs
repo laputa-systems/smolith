@@ -698,6 +698,45 @@ fn request_with_connection_headers() {
 }
 
 #[test]
+fn received_frame_bytes_count_the_final_header_fragment_and_exclude_data_padding() {
+    h2_support::run(async {
+        let (io, mut server) = mock::new();
+
+        let peer = async move {
+            server.assert_client_handshake().await;
+            server.recv_frame(
+                frames::headers(1)
+                    .request("GET", "https://example.test/")
+                    .eos(),
+            ).await;
+            server.send_bytes(&[
+                0, 0, 1, 1, 0, 0, 0, 0, 1, 0x88,
+                0, 0, 5, 9, 4, 0, 0, 0, 1, 0, 1, b'x', 1, b'y',
+                0, 0, 4, 0, 9, 0, 0, 0, 1, 2, b'z', 0, 0,
+            ]).await;
+        };
+
+        let client = async move {
+            let (mut client, connection) = client::handshake(io).await.expect("handshake");
+            let request = Request::builder().uri("https://example.test/").body(()).unwrap();
+            let receive = async move {
+                let (response, _) = client.send_request(request, true).expect("send request");
+                let response = response.await.expect("response headers");
+                assert_eq!(response.headers()["x"], "y");
+                let mut body = response.into_body();
+                assert_eq!(body.data().await.unwrap().unwrap(), b"z"[..]);
+                assert!(body.data().await.is_none());
+                let bytes = body.received_frame_bytes();
+                assert_eq!(bytes.header_block_ends, 14);
+                assert_eq!(bytes.data_headers_and_payloads, 10);
+            };
+            join(async move { connection.await.expect("connection") }, receive).await;
+        };
+        join(peer, client).await;
+    });
+}
+
+#[test]
 fn connection_close_notifies_response_future() {
     h2_support::run(async {
     h2_support::trace_init!();
