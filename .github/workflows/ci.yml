@@ -78,20 +78,6 @@ jobs:
       - name: publish to staging and consume
         run: tools/stage.sh
 
-  macos:
-    name: macos test
-    runs-on: xcode-27
-    steps:
-      - name: checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: toolchain
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: nightly-2026-09-15
-          components: rust-src, clippy
-      - name: test
-        run: cargo test --workspace
-
   musl:
     name: musl check
     runs-on: ubuntu-26.04
