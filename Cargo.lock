@@ -575,10 +575,10 @@ dependencies = [
  "laputa-async-net",
  "laputa-futures-lite",
  "laputa-hyper-futures-lite",
+ "laputa-rustls-graviola",
  "laputa-smol",
  "rcgen",
  "rustls",
- "rustls-graviola",
 ]
 
 [[package]]
@@ -598,9 +598,9 @@ dependencies = [
  "laputa-async-net",
  "laputa-futures-lite",
  "laputa-hyper-futures-lite",
+ "laputa-rustls-graviola",
  "laputa-smol",
  "rustls",
- "rustls-graviola",
  "rustls-webpki",
 ]
 
@@ -618,8 +618,8 @@ dependencies = [
  "h12tiny-client-normalize",
  "h12tiny-tls-system",
  "http",
+ "laputa-rustls-graviola",
  "rustls",
- "rustls-graviola",
  "rustls-webpki",
 ]
 
@@ -1182,6 +1182,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "laputa-graviola"
+version = "0.4.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e320321e47fdaed794ebd7ed1ca373cd8b7cefa8e520833a8308bcd68420cc44"
+dependencies = [
+ "cfg-if",
+ "getrandom 0.4.3",
+]
+
+[[package]]
 name = "laputa-h2-futures-lite"
 version = "0.4.20-beta.2"
 dependencies = [
@@ -1287,6 +1297,16 @@ dependencies = [
  "futures-io",
  "laputa-async-io",
  "laputa-futures-lite",
+]
+
+[[package]]
+name = "laputa-rustls-graviola"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2e36fc42286e3e0e8be26383d8999fee5352db8185a5a0ea0f9800dcb3fc8a6"
+dependencies = [
+ "laputa-graviola",
+ "rustls",
 ]
 
 [[package]]
@@ -1792,16 +1812,6 @@ dependencies = [
  "rustls-webpki",
  "subtle",
  "zeroize",
-]
-
-[[package]]
-name = "rustls-graviola"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bf5d0a370be690f7f1aa4e1b912fde3f5f9a5c53285062fd2d6ac1a52ab3e883"
-dependencies = [
- "graviola",
- "rustls",
 ]
 
 [[package]]
