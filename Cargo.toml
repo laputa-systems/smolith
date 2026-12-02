@@ -88,7 +88,7 @@ http-body = "1.1.0"
 pin-project-lite = "0.2.17"
 rustc-hash = "2"
 rustls = { version = "0.23.46", default-features = false, features = ["std", "tls12"] }
-rustls-graviola = { version = "0.4.0", default-features = false }
+rustls-graviola = { package = "laputa-rustls-graviola", version = "=0.4.0", default-features = false }
 rustls-webpki = { version = "0.103.16", default-features = false }
 rustls-native-certs = "0.8.5"
 openssl-probe = "0.2"
