@@ -1,5 +1,11 @@
 #[cfg(test)]
 mod tests {
+    #[cfg(not(any(
+        all(target_os = "linux", target_env = "musl", any(target_arch = "x86_64", target_arch = "aarch64")),
+        all(target_os = "macos", target_arch = "aarch64")
+    )))]
+    compile_error!("the proof supports Linux musl x86_64/aarch64 and macOS aarch64");
+
     use std::future::Future;
     use std::io::{self, Read, Write};
     use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
@@ -16,17 +22,24 @@ mod tests {
     use smol::io::{AsyncRead, AsyncWrite};
     use smol::{Async, Timer};
 
+    #[derive(Default)]
+    struct Tasks {
+        closed: bool,
+        pending: Vec<smol::Task<()>>,
+    }
+
     #[derive(Clone, Default)]
-    struct Handle(Arc<Mutex<Vec<smol::Task<()>>>>);
+    struct Handle(Arc<Mutex<Tasks>>);
 
     impl Spawn for Handle {
         fn spawn_bg(&mut self, future: impl Future<Output = ()> + Send + 'static) {
             let mut tasks = self.0.lock().unwrap();
-            while let Some(index) = tasks.iter().position(smol::Task::is_finished) {
-                smol::block_on(tasks.swap_remove(index));
+            assert!(!tasks.closed);
+            while let Some(index) = tasks.pending.iter().position(smol::Task::is_finished) {
+                smol::block_on(tasks.pending.swap_remove(index));
             }
-            assert!(tasks.len() < 8);
-            tasks.push(smol::spawn(future));
+            assert!(tasks.pending.len() < 8);
+            tasks.pending.push(smol::spawn(future));
         }
     }
 
@@ -37,7 +50,11 @@ mod tests {
 
     impl Drop for RuntimeOwner {
         fn drop(&mut self) {
-            let tasks = std::mem::take(&mut *self.0.0.lock().unwrap());
+            let tasks = {
+                let mut tasks = self.0.0.lock().unwrap();
+                tasks.closed = true;
+                std::mem::take(&mut tasks.pending)
+            };
             for task in tasks {
                 let _ = smol::block_on(task.cancel());
             }
@@ -149,11 +166,13 @@ mod tests {
 
         fn connect_tcp(&self, server: SocketAddr, bind: Option<SocketAddr>, timeout: Option<Duration>) -> Pin<Box<dyn Future<Output = io::Result<Stream>> + Send>> {
             Box::pin(async move {
-                if bind.is_some() {
-                    return Err(io::Error::new(io::ErrorKind::Unsupported, "bound TCP not exercised by this proof"));
-                }
-                let result = Clock::timeout(timeout.unwrap_or(Duration::from_secs(5)), Async::<TcpStream>::connect(server)).await??;
-                Ok(Stream(result))
+                Clock::timeout(timeout.unwrap_or(Duration::from_secs(5)), async move {
+                    match bind {
+                        None => Async::<TcpStream>::connect(server).await.map(Stream),
+                        Some(local) => connect_bound(local, server).await.map(Stream),
+                    }
+                }).await?
+
             })
         }
 
@@ -162,9 +181,44 @@ mod tests {
         }
     }
 
-    fn resolver(addr: SocketAddr, timeout: Duration) -> (Resolver<Runtime>, RuntimeOwner) {
+    async fn connect_bound(local: SocketAddr, server: SocketAddr) -> io::Result<Async<TcpStream>> {
+        use rustix::net::{self, AddressFamily, SocketType};
+
+        let domain = if server.is_ipv4() { AddressFamily::INET } else { AddressFamily::INET6 };
+        #[cfg(target_os = "linux")]
+        let socket = net::socket_with(domain, SocketType::STREAM, net::SocketFlags::CLOEXEC, Some(net::ipproto::TCP))?;
+        #[cfg(target_os = "macos")]
+        let socket = {
+            let socket = net::socket(domain, SocketType::STREAM, Some(net::ipproto::TCP))?;
+            rustix::io::fcntl_setfd(&socket, rustix::io::FdFlags::CLOEXEC)?;
+            socket
+        };
+        #[cfg(target_vendor = "apple")]
+        net::sockopt::set_socket_nosigpipe(&socket, true)?;
+        net::bind(&socket, &local)?;
+        let socket = TcpStream::from(socket);
+        socket.set_nonblocking(true)?;
+        match net::connect(&socket, &server) {
+            Ok(()) => {}
+            Err(error) if error == rustix::io::Errno::INPROGRESS || error == rustix::io::Errno::AGAIN || error == rustix::io::Errno::WOULDBLOCK => {}
+            Err(error) => return Err(error.into()),
+        }
+        let stream = Async::new(socket)?;
+        stream.writable().await?;
+        if let Some(error) = stream.get_ref().take_error()? {
+            return Err(error);
+        }
+        Ok(stream)
+    }
+
+    fn resolver(addr: SocketAddr, timeout: Duration, tcp_bind: Option<SocketAddr>) -> (Resolver<Runtime>, RuntimeOwner) {
         let mut server = NameServerConfig::udp_and_tcp(addr.ip());
-        for connection in &mut server.connections { connection.port = addr.port(); }
+        for connection in &mut server.connections {
+            connection.port = addr.port();
+            if matches!(&connection.protocol, hickory_resolver::config::ProtocolConfig::Tcp) {
+                connection.bind_addr = tcp_bind;
+            }
+        }
         let handle = Handle::default();
         let mut builder = Resolver::builder_with_config(ResolverConfig::from_name_servers(vec![server]), Runtime(handle.clone()));
         builder.options_mut().timeout = timeout;
@@ -198,7 +252,7 @@ mod tests {
             udp.send_to(&response(&packet[..len], false), client).unwrap();
             drop(stop);
         });
-        let (resolver, _runtime) = resolver(addr, Duration::from_secs(2));
+        let (resolver, _runtime) = resolver(addr, Duration::from_secs(2), None);
         let result = smol::block_on(resolver.ipv4_lookup("proof.test."));
         peer.finish();
         let answer = result.unwrap();
@@ -211,7 +265,50 @@ mod tests {
         udp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let addr = udp.local_addr().unwrap();
         let tcp = TcpListener::bind(addr).unwrap();
+        let reservation = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let bind_addr = reservation.local_addr().unwrap();
+        drop(reservation);
         tcp.set_nonblocking(true).unwrap();
+        let peer = Peer::start(move |stop| {
+            let mut packet = [0; 2048];
+            let (len, client) = udp.recv_from(&mut packet).unwrap();
+            udp.send_to(&response(&packet[..len], true), client).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let (mut stream, remote) = loop {
+                match tcp.accept() {
+                    Ok(peer) => break peer,
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                        if stop.recv_timeout(Duration::from_millis(5)).is_ok() { return; }
+                    }
+                    Err(e) => panic!("TCP fallback: {e}"),
+                }
+            };
+            assert_eq!(remote, bind_addr);
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            stream.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut size = [0; 2];
+            stream.read_exact(&mut size).unwrap();
+            let mut query = vec![0; usize::from(u16::from_be_bytes(size))];
+            stream.read_exact(&mut query).unwrap();
+            let answer = response(&query, false);
+            stream.write_all(&(answer.len() as u16).to_be_bytes()).unwrap();
+            stream.write_all(&answer).unwrap();
+        });
+        let (resolver, _runtime) = resolver(addr, Duration::from_secs(2), Some(bind_addr));
+        let result = smol::block_on(resolver.ipv4_lookup("proof.test."));
+        peer.finish();
+        let answer = result.unwrap();
+        assert!(answer.answers().iter().any(|record| matches!(&record.data, hickory_resolver::proto::rr::RData::A(ip) if ip.0 == Ipv4Addr::new(192, 0, 2, 7))));
+    }
+
+    #[test]
+    fn cancelling_tcp_lookup_closes_the_connection() {
+        let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        udp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let addr = udp.local_addr().unwrap();
+        let tcp = TcpListener::bind(addr).unwrap();
+        tcp.set_nonblocking(true).unwrap();
+        let (ready, connected) = mpsc::sync_channel(1);
         let peer = Peer::start(move |stop| {
             let mut packet = [0; 2048];
             let (len, client) = udp.recv_from(&mut packet).unwrap();
@@ -227,20 +324,28 @@ mod tests {
                 }
             };
             stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-            stream.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
             let mut size = [0; 2];
             stream.read_exact(&mut size).unwrap();
             let mut query = vec![0; usize::from(u16::from_be_bytes(size))];
             stream.read_exact(&mut query).unwrap();
-            let answer = response(&query, false);
-            stream.write_all(&(answer.len() as u16).to_be_bytes()).unwrap();
-            stream.write_all(&answer).unwrap();
+            ready.send(()).unwrap();
+            let mut data = [0; 1];
+            assert_eq!(stream.read(&mut data).unwrap(), 0);
         });
-        let (resolver, _runtime) = resolver(addr, Duration::from_secs(2));
-        let result = smol::block_on(resolver.ipv4_lookup("proof.test."));
+        let (resolver, runtime) = resolver(addr, Duration::from_secs(5), None);
+        let query_resolver = resolver.clone();
+        let query = smol::spawn(async move { query_resolver.ipv4_lookup("cancel.test.").await });
+        connected.recv_timeout(Duration::from_secs(4)).unwrap();
+        let handle = runtime.0.clone();
+        assert!(handle.0.lock().unwrap().pending.iter().any(|task| !task.is_finished()));
+        assert!(smol::block_on(query.cancel()).is_none());
+        drop(resolver);
+        drop(runtime);
+        let tasks = handle.0.lock().unwrap();
+        assert!(tasks.closed);
+        assert!(tasks.pending.is_empty());
+        drop(tasks);
         peer.finish();
-        let answer = result.unwrap();
-        assert!(answer.answers().iter().any(|record| matches!(&record.data, hickory_resolver::proto::rr::RData::A(ip) if ip.0 == Ipv4Addr::new(192, 0, 2, 7))));
     }
 
     #[test]
@@ -254,7 +359,7 @@ mod tests {
             stop.recv_timeout(Duration::from_secs(3)).unwrap();
         });
         let start = Instant::now();
-        let (resolver, _runtime) = resolver(addr, Duration::from_millis(100));
+        let (resolver, _runtime) = resolver(addr, Duration::from_millis(100), None);
         let result = smol::block_on(resolver.ipv4_lookup("timeout.test."));
         let elapsed = start.elapsed();
         peer.finish();

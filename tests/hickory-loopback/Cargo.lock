@@ -254,6 +254,7 @@ dependencies = [
  "async-trait",
  "hickory-resolver",
  "laputa-smol",
+ "rustix",
 ]
 
 [[package]]

@@ -9,4 +9,5 @@ publish = false
 [dev-dependencies]
 async-trait = "0.1"
 hickory-resolver = { git = "https://github.com/laputa-systems/hickory-dns.git", rev = "bd37cafbdd86112a6da32878f8c9bab22e14377e", default-features = false }
+rustix = { version = "1.0.7", default-features = false, features = ["net", "std"] }
 smol = { package = "laputa-smol", path = "../../crates/smol" }
