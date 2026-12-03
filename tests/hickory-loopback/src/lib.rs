@@ -284,6 +284,7 @@ mod tests {
                 }
             };
             assert_eq!(remote, bind_addr);
+            stream.set_nonblocking(false).unwrap();
             stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             stream.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
             let mut size = [0; 2];
@@ -323,6 +324,7 @@ mod tests {
                     Err(e) => panic!("TCP fallback: {e}"),
                 }
             };
+            stream.set_nonblocking(false).unwrap();
             stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             let mut size = [0; 2];
             stream.read_exact(&mut size).unwrap();
