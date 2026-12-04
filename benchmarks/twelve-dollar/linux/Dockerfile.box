@@ -1,7 +1,8 @@
 FROM ghcr.io/joshuarli/musl-toolchain@sha256:722f95f1b66c1edaf97e7213ef14fb9049cdd31db0cbe1714efcf7de2e1f3d9f AS dated
 
 FROM ghcr.io/joshuarli/musl-toolchain@sha256:f088acc11e8573ebee6a0b15c151c1f172ad5dfe902eea0d821830048035b8dd AS nginx
-RUN apk add --no-cache aws-lc-dev=5.0.0-r3 linux-headers make pcre2-dev zlib-dev
+ADD --checksum=sha256:720a05ea4b6dbac75d19bb8fd9540e5083a429f0023aeb2bb08f19f97a1eb8dd https://mirror.17166969.xyz/current/alpine/keys/stuff-078fd572.rsa.pub /etc/apk/keys/stuff-078fd572.rsa.pub
+RUN apk add --no-cache --repository=https://mirror.17166969.xyz/current/alpine/v3.24/main --repository=https://mirror.17166969.xyz/current/alpine/v3.24/community aws-lc-dev=5.0.0-r3 linux-headers make pcre2-dev zlib-dev
 ADD --checksum=sha256:f867314ada32e717b949930859656c48a72dc6657aec598db58af2f98a40e1c1 https://nginx.org/download/nginx-1.30.8.tar.gz /nginx.tar.gz
 WORKDIR /src
 RUN tar -xf /nginx.tar.gz --strip-components=1 \
@@ -24,6 +25,7 @@ RUN tar -xf /nginx.tar.gz --strip-components=1 \
     && ln -s /var/log/nginx /box/var/lib/nginx/logs
 
 FROM oci.17166969.xyz/fleet/alpine@sha256:18e8d8bac0133eb0e38c6c29bf0ec278fab454b3af55de7326ef5b7afbddb793
+ADD --checksum=sha256:720a05ea4b6dbac75d19bb8fd9540e5083a429f0023aeb2bb08f19f97a1eb8dd https://mirror.17166969.xyz/current/alpine/keys/stuff-078fd572.rsa.pub /etc/apk/keys/stuff-078fd572.rsa.pub
 COPY --from=oci.17166969.xyz/owned-tools@sha256:df23a1a8a44386afea9a5c5325809f2dfb4c6657021a7c8eb839a435354015cb /opt/laputa /opt/laputa
 ENV PATH=$PATH:/opt/laputa/bin
 
@@ -33,7 +35,7 @@ ENV RUSTUP_HOME=/usr/local/rustup \
     CARGO_HOME=/usr/local/cargo \
     PATH=/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/laputa/bin
 
-RUN apk add --no-cache \
+RUN apk add --no-cache --repository=https://mirror.17166969.xyz/current/alpine/v3.24/main --repository=https://mirror.17166969.xyz/current/alpine/v3.24/community \
     bash=5.3.9-r1 \
     ca-certificates-bundle=20261020-r0 \
     curl=8.23.0-r0 \
