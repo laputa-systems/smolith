@@ -1,0 +1,31 @@
+[package]
+name = "h12tiny-client-hickory"
+version = "0.9.0"
+edition = "2021"
+rust-version = "1.89"
+description = "Hickory DNS resolution for the h12tiny client on the Smolith runtime"
+license = "MIT"
+repository = "https://github.com/laputa-systems/smolith"
+publish = false
+
+[features]
+default = []
+http1 = ["h12tiny-client/http1"]
+http2 = ["h12tiny-client/http2"]
+
+[dependencies]
+async-io = { workspace = true }
+async-trait = "0.1"
+futures-io = { workspace = true, features = ["std"] }
+futures-util = { workspace = true }
+h12tiny-client = { workspace = true }
+h12tiny-core = { workspace = true }
+hickory-resolver = { workspace = true }
+hyper = { workspace = true }
+rustix = { version = "1.0.7", default-features = false, features = ["net", "std"] }
+
+[dev-dependencies]
+bytes = { workspace = true }
+h12tiny-util = { workspace = true }
+http = { workspace = true }
+smol = { workspace = true }
