@@ -1374,7 +1374,8 @@ dependencies = [
 [[package]]
 name = "laputa-hickory-net"
 version = "0.26.3"
-source = "git+https://github.com/laputa-systems/hickory-dns.git?rev=08a36d601829e70096ed7eb1d18ce5eb23b43325#08a36d601829e70096ed7eb1d18ce5eb23b43325"
+source = "sparse+https://crates.17166969.xyz/current/registry/"
+checksum = "1e38666e0ef6465b40607265191199b4d6f42aded66b9c4be45de7ec02b7d937"
 dependencies = [
  "async-trait",
  "cfg-if",
@@ -1396,7 +1397,8 @@ dependencies = [
 [[package]]
 name = "laputa-hickory-proto"
 version = "0.26.3"
-source = "git+https://github.com/laputa-systems/hickory-dns.git?rev=08a36d601829e70096ed7eb1d18ce5eb23b43325#08a36d601829e70096ed7eb1d18ce5eb23b43325"
+source = "sparse+https://crates.17166969.xyz/current/registry/"
+checksum = "dc0c515be45e1220e81498c8d38a3d26bd45729e343bee1f0c9e436cfa987f0a"
 dependencies = [
  "data-encoding",
  "idna",
@@ -1415,7 +1417,8 @@ dependencies = [
 [[package]]
 name = "laputa-hickory-resolver"
 version = "0.26.3"
-source = "git+https://github.com/laputa-systems/hickory-dns.git?rev=08a36d601829e70096ed7eb1d18ce5eb23b43325#08a36d601829e70096ed7eb1d18ce5eb23b43325"
+source = "sparse+https://crates.17166969.xyz/current/registry/"
+checksum = "20ca0f6d419d718111619e2178ecc467bdb190aefbe9d816d4e3b37da5eef72f"
 dependencies = [
  "cfg-if",
  "futures-util",
