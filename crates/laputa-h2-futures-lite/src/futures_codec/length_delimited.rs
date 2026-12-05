@@ -551,11 +551,7 @@ impl Builder {
     /// This configuration option applies to both encoding and decoding.
     ///
     pub fn native_endian(&mut self) -> &mut Self {
-        if cfg!(target_endian = "big") {
-            self.big_endian()
-        } else {
-            self.little_endian()
-        }
+        self.little_endian()
     }
 
     /// Sets the max frame length

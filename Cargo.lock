@@ -1493,7 +1493,6 @@ name = "laputa-polling"
 version = "0.3.0"
 dependencies = [
  "cfg-if",
- "hermit-abi",
  "laputa-easy-parallel",
  "laputa-fastrand",
  "libc",

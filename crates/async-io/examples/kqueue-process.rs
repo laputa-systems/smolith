@@ -6,13 +6,7 @@
 //! cargo run --example kqueue-process
 //! ```
 
-#[cfg(any(
-    target_vendor = "apple",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd",
-    target_os = "dragonfly",
-))]
+#[cfg(target_os = "macos")]
 fn main() -> std::io::Result<()> {
     use std::process::Command;
 
@@ -36,13 +30,7 @@ fn main() -> std::io::Result<()> {
     })
 }
 
-#[cfg(not(any(
-    target_vendor = "apple",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd",
-    target_os = "dragonfly",
-)))]
+#[cfg(not(target_os = "macos"))]
 fn main() {
-    println!("This example only works for kqueue-enabled platforms.");
+    println!("This example only works on macOS.");
 }

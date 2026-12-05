@@ -3,11 +3,5 @@
 #[cfg(unix)]
 pub mod unix;
 
-#[cfg(any(
-    target_vendor = "apple",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd",
-    target_os = "dragonfly",
-))]
+#[cfg(target_os = "macos")]
 pub mod kqueue;

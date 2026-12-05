@@ -230,16 +230,9 @@ fn test_wait_with_output_once() {
     })
 }
 
-#[cfg(all(unix, not(target_os = "android")))]
+#[cfg(unix)]
 pub fn env_cmd() -> Command {
     Command::new("env")
-}
-
-#[cfg(target_os = "android")]
-pub fn env_cmd() -> Command {
-    let mut cmd = Command::new("/system/bin/sh");
-    cmd.arg("-c").arg("set");
-    cmd
 }
 
 #[test]

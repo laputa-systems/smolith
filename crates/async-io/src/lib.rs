@@ -17,9 +17,8 @@
 //! The purpose of this thread is to wait for I/O events reported by the operating system, and then
 //! wake appropriate futures blocked on I/O or timers when they can be resumed.
 //!
-//! To wait for the next I/O event, the "async-io" thread uses [epoll] on Linux/Android/illumos,
-//! [kqueue] on macOS/iOS/BSD, and [event ports] on illumos/Solaris. That
-//! functionality is provided by the [`polling`] crate.
+//! To wait for the next I/O event, the "async-io" thread uses [epoll] on Linux and
+//! [kqueue] on macOS. That functionality is provided by the [`polling`] crate.
 //!
 //! However, note that you can also process I/O events and wake futures on any thread using the
 //! [`block_on()`] function. The "async-io" thread is therefore just a fallback mechanism
@@ -27,7 +26,6 @@
 //!
 //! [epoll]: https://en.wikipedia.org/wiki/Epoll
 //! [kqueue]: https://en.wikipedia.org/wiki/Kqueue
-//! [event ports]: https://illumos.org/man/port_create
 //! [`polling`]: https://docs.rs/polling
 //!
 //! # Examples
@@ -94,7 +92,7 @@ pub use reactor::{Readable, ReadableOwned, Writable, WritableOwned};
 
 /// Initializes this process's reactor without a timerfd.
 ///
-/// Call at startup before using async I/O or timers. On the Linux and Android
+/// Call at startup before using async I/O or timers. On the Linux
 /// epoll backend, the host's epoll wait ABI determines timeout precision.
 ///
 /// # Errors
@@ -580,11 +578,10 @@ impl Stream for Timer {
 /// Async adapter for I/O types.
 ///
 /// This type puts an I/O handle into non-blocking mode, registers it in
-/// [epoll]/[kqueue]/[event ports], and then provides an async interface for it.
+/// [epoll]/[kqueue], and then provides an async interface for it.
 ///
 /// [epoll]: https://en.wikipedia.org/wiki/Epoll
 /// [kqueue]: https://en.wikipedia.org/wiki/Kqueue
-/// [event ports]: https://illumos.org/man/port_create
 ///
 /// # Caveats
 ///
@@ -690,13 +687,12 @@ impl<T: AsFd> Async<T> {
     /// Creates an async I/O handle.
     ///
     /// This method will put the handle in non-blocking mode and register it in
-    /// [epoll]/[kqueue]/[event ports].
+    /// [epoll]/[kqueue].
     ///
     /// The handle must implement `AsFd`.
     ///
     /// [epoll]: https://en.wikipedia.org/wiki/Epoll
     /// [kqueue]: https://en.wikipedia.org/wiki/Kqueue
-    /// [event ports]: https://illumos.org/man/port_create
     ///
     /// # Examples
     ///
@@ -718,13 +714,12 @@ impl<T: AsFd> Async<T> {
 
     /// Creates an async I/O handle without setting it to non-blocking mode.
     ///
-    /// This method will register the handle in [epoll]/[kqueue]/[event ports].
+    /// This method will register the handle in [epoll]/[kqueue].
     ///
     /// The handle must implement `AsFd`.
     ///
     /// [epoll]: https://en.wikipedia.org/wiki/Epoll
     /// [kqueue]: https://en.wikipedia.org/wiki/Kqueue
-    /// [event ports]: https://illumos.org/man/port_create
     ///
     /// # Caveats
     ///
@@ -2069,16 +2064,7 @@ fn connect(
     domain: rn::AddressFamily,
     protocol: Option<rn::Protocol>,
 ) -> io::Result<rustix::fd::OwnedFd> {
-    #[cfg(any(
-        target_os = "android",
-        target_os = "dragonfly",
-        target_os = "freebsd",
-        target_os = "fuchsia",
-        target_os = "illumos",
-        target_os = "linux",
-        target_os = "netbsd",
-        target_os = "openbsd"
-    ))]
+    #[cfg(target_os = "linux")]
     let socket = rn::socket_with(
         domain,
         rn::SocketType::STREAM,
@@ -2086,37 +2072,13 @@ fn connect(
         protocol,
     )?;
 
-    #[cfg(not(any(
-        target_os = "android",
-        target_os = "dragonfly",
-        target_os = "freebsd",
-        target_os = "fuchsia",
-        target_os = "illumos",
-        target_os = "linux",
-        target_os = "netbsd",
-        target_os = "openbsd"
-    )))]
+    // macOS cannot set close-on-exec or non-blocking mode at creation.
+    #[cfg(not(target_os = "linux"))]
     let socket = {
-        #[cfg(not(any(
-            target_os = "aix",
-            target_vendor = "apple",
-            target_os = "espidf",
-            target_os = "haiku",
-        )))]
-        let flags = rn::SocketFlags::CLOEXEC;
-        #[cfg(any(
-            target_os = "aix",
-            target_vendor = "apple",
-            target_os = "espidf",
-            target_os = "haiku",
-        ))]
-        let flags = rn::SocketFlags::empty();
-
         // Create the socket.
-        let socket = rn::socket_with(domain, rn::SocketType::STREAM, flags, protocol)?;
+        let socket = rn::socket_with(domain, rn::SocketType::STREAM, rn::SocketFlags::empty(), protocol)?;
 
-        // Set cloexec if necessary.
-        #[cfg(any(target_os = "aix", target_vendor = "apple"))]
+        // Set cloexec.
         rio::fcntl_setfd(&socket, rio::fcntl_getfd(&socket)? | rio::FdFlags::CLOEXEC)?;
 
         // Set non-blocking mode.
@@ -2125,13 +2087,8 @@ fn connect(
         socket
     };
 
-    // Set nosigpipe if necessary.
-    #[cfg(any(
-        target_vendor = "apple",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "dragonfly",
-    ))]
+    // Set nosigpipe on macOS.
+    #[cfg(target_os = "macos")]
     rn::sockopt::set_socket_nosigpipe(&socket, true)?;
 
     start_connect(&socket, &addr)?;
@@ -2183,7 +2140,7 @@ fn convert_path_to_socket_address(path: &Path) -> io::Result<rn::SocketAddrUnix>
     // However, some users expect to be able to pass in paths to abstract sockets, which
     // triggers this error as it has a zero in it. Therefore, if a path starts with a zero,
     // make it an abstract socket.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(target_os = "linux")]
     let address = {
         use std::os::unix::ffi::OsStrExt;
 
@@ -2194,8 +2151,8 @@ fn convert_path_to_socket_address(path: &Path) -> io::Result<rn::SocketAddrUnix>
         }
     };
 
-    // Only Linux and Android support abstract sockets.
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    // Only Linux supports abstract sockets.
+    #[cfg(not(target_os = "linux"))]
     let address = rn::SocketAddrUnix::new(path)?;
 
     Ok(address)

@@ -22,11 +22,9 @@ async-fs = { workspace = true }
 async-io = { workspace = true }
 async-lock = { workspace = true }
 async-net = { workspace = true }
+async-process = { workspace = true }
 blocking = { workspace = true }
 futures-lite = { workspace = true, features = ["race", "std"] }
-
-[target.'cfg(not(target_os = "espidf"))'.dependencies]
-async-process = { workspace = true }
 
 [dev-dependencies]
 async-dup = { package = "laputa-async-dup", path = "../async-dup" }

@@ -119,7 +119,6 @@ mod signum {
     pub const SIGSTOP: c_int = sig!(STOP, 19);
     pub const SIGTSTP: c_int = sig!(TSTP, 20);
     pub const SIGURG: c_int = sig!(URG, 23);
-    #[cfg(not(target_os = "haiku"))]
     pub const SIGIO: c_int = sig!(IO, 29);
     pub const SIGSYS: c_int = sig!(SYS, 31);
 }
@@ -236,7 +235,6 @@ define_signal_enum! {
         Prof = SIGPROF,
         /// `SIGWINCH`
         Winch = SIGWINCH,
-        #[cfg(not(target_os = "haiku"))]
         /// `SIGIO`, aka `SIGPOLL`
         #[doc(alias = "Poll")]
         Io = SIGIO,

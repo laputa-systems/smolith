@@ -81,7 +81,6 @@ jobs:
 
         os:
           - ubuntu-latest
-          - windows-latest
           - macOS-latest
 
         include:

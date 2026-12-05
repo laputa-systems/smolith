@@ -23,12 +23,7 @@ fn below_ms() -> io::Result<()> {
     }
 
     if cfg!(all(
-        any(
-            target_os = "linux",
-            target_os = "android",
-            target_vendor = "apple",
-            target_os = "freebsd",
-        ),
+        any(target_os = "linux", target_os = "macos"),
         not(polling_test_poll_backend)
     )) {
         assert!(lowest < dur + margin);
@@ -56,14 +51,7 @@ fn above_ms() -> io::Result<()> {
     }
 
     if cfg!(all(
-        any(
-            target_os = "linux",
-            target_os = "android",
-            target_os = "illumos",
-            target_os = "solaris",
-            target_vendor = "apple",
-            target_os = "freebsd",
-        ),
+        any(target_os = "linux", target_os = "macos"),
         not(polling_test_poll_backend)
     )) {
         assert!(lowest < dur + margin);

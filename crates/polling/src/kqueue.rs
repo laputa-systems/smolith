@@ -1,4 +1,4 @@
-//! Bindings to kqueue (macOS, iOS, tvOS, watchOS, visionOS, FreeBSD, NetBSD, OpenBSD, DragonFly BSD).
+//! Bindings to kqueue (macOS).
 
 use std::collections::HashSet;
 use std::io;
@@ -424,11 +424,6 @@ pub(crate) fn mode_to_flags(mode: PollMode) -> kqueue::EventFlags {
     }
 }
 
-#[cfg(any(
-    target_os = "freebsd",
-    target_os = "dragonfly",
-    target_vendor = "apple",
-))]
 mod notify {
     use super::Poller;
     use rustix::event::kqueue;
@@ -502,95 +497,6 @@ mod notify {
         #[cfg(feature = "tracing")]
         pub(super) fn has_fd(&self, _fd: BorrowedFd<'_>) -> bool {
             false
-        }
-    }
-}
-
-#[cfg(not(any(
-    target_os = "freebsd",
-    target_os = "dragonfly",
-    target_vendor = "apple",
-)))]
-mod notify {
-    use super::Poller;
-    use crate::{Event, PollMode, NOTIFY_KEY};
-    use std::io::{self, prelude::*};
-    #[cfg(feature = "tracing")]
-    use std::os::unix::io::BorrowedFd;
-    use std::os::unix::{
-        io::{AsFd, AsRawFd},
-        net::UnixStream,
-    };
-
-    /// A notification pipe.
-    ///
-    /// This implementation uses a pipe to send notifications.
-    #[derive(Debug)]
-    pub(super) struct Notify {
-        /// The read end of the pipe.
-        read_stream: UnixStream,
-
-        /// The write end of the pipe.
-        write_stream: UnixStream,
-    }
-
-    impl Notify {
-        /// Creates a new notification pipe.
-        pub(super) fn new() -> io::Result<Self> {
-            let (read_stream, write_stream) = UnixStream::pair()?;
-            read_stream.set_nonblocking(true)?;
-            write_stream.set_nonblocking(true)?;
-
-            Ok(Self {
-                read_stream,
-                write_stream,
-            })
-        }
-
-        /// Registers this notification pipe in the `Poller`.
-        pub(super) fn register(&self, poller: &Poller) -> io::Result<()> {
-            // Register the read end of this pipe.
-            unsafe {
-                poller.add(
-                    self.read_stream.as_raw_fd(),
-                    Event::readable(NOTIFY_KEY),
-                    PollMode::Oneshot,
-                )
-            }
-        }
-
-        /// Reregister this notification pipe in the `Poller`.
-        pub(super) fn reregister(&self, poller: &Poller) -> io::Result<()> {
-            // Clear out the notification.
-            while (&self.read_stream).read(&mut [0; 64]).is_ok() {}
-
-            // Reregister the read end of this pipe.
-            poller.modify(
-                self.read_stream.as_fd(),
-                Event::readable(NOTIFY_KEY),
-                PollMode::Oneshot,
-            )
-        }
-
-        /// Notifies the `Poller`.
-        #[allow(clippy::unused_io_amount)]
-        pub(super) fn notify(&self, _poller: &Poller) -> io::Result<()> {
-            // Write to the write end of the pipe
-            (&self.write_stream).write(&[1])?;
-
-            Ok(())
-        }
-
-        /// Deregisters this notification pipe from the `Poller`.
-        pub(super) fn deregister(&self, poller: &Poller) -> io::Result<()> {
-            // Deregister the read end of the pipe.
-            poller.delete(self.read_stream.as_fd())
-        }
-
-        /// Whether this raw file descriptor is associated with this pipe.
-        #[cfg(feature = "tracing")]
-        pub(super) fn has_fd(&self, fd: BorrowedFd<'_>) -> bool {
-            self.read_stream.as_raw_fd() == fd.as_raw_fd()
         }
     }
 }
