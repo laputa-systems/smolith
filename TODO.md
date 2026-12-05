@@ -1,5 +1,5 @@
 Prefix: SMOL
-Next: 31
+Next: 33
 
 HTTP findings use the H12T prefix and stay in [docs/h12tiny/TODO.md](docs/h12tiny/TODO.md). Their numbers are unchanged.
 
@@ -110,6 +110,24 @@ HTTP findings use the H12T prefix and stay in [docs/h12tiny/TODO.md](docs/h12tin
 - **Recommendation:** Add a verifier hook that receives the presented chain and the platform verdict, and surface the first record bytes on a handshake failure; ctrs then maps them to Go wording without depending on h12tiny-tls-system directly.
 - **Fix with:** api-surface-and-module-boundaries
 - **Effort:** M
+
+### SMOL-31 · P3 · h12tiny-client-sync: the request head reaches the socket one token at a time
+
+- **Area:** HTTP client request writer
+- **Where:** crates/h12tiny-client-sync/src/lib.rs (write_request, DispatchConnection::write, DispatchSocket::write)
+- **Problem:** write_request writes the request line and then four write_all calls per header straight to the connection, and every write first resets the socket timeout from the dispatch deadline. A POST with six headers and a 266-byte body, sent by the stats agent 0.9.0 (joshuarli/stats agent/src/transport.rs) over plain TCP, was traced in an alpine aarch64 container: 20 sendto and 23 setsockopt(SO_SNDTIMEO/SO_RCVTIMEO) calls per request, 300 and 350 over 15 requests, where one write would do. Over TLS each of those writes is its own record (rustls::StreamOwned flushes per write), so a request of a few hundred bytes becomes about 20 records with 22 bytes of framing each and as many segments when Nagle is off. The agent uploads every 10 to 30 seconds from every host, so this is most of its steady-state syscall count once sampling is excluded.
+- **Recommendation:** Serialize the request line and headers into one buffer and write it once, with a body that fits beside it in the same write; set the socket timeout once per blocking operation, not once per token. Acceptance: a test with a recording Write (or a loopback server counting reads with TCP_NODELAY) shows the head of a fixed-length request arriving in one write, the existing deadline tests still pass, and strace of a six-header POST shows at most 3 sendto calls.
+- **Fix with:** make-it-fast
+- **Effort:** S
+
+### SMOL-32 · P3 · h12tiny-client-sync: no way to reuse a connection for periodic requests to one origin
+
+- **Area:** Needs owner · HTTP client connection reuse
+- **Where:** crates/h12tiny-client-sync/src/lib.rs (Client::send, write_request inserts Connection: close, ResponseBody owns the connection)
+- **Problem:** The client is deliberately pool-free and adds Connection: close to every request, so a caller that posts to one origin on a timer pays a TCP connect and, over HTTPS, a full TLS handshake with certificate verification for every request. The stats agent 0.9.0 (joshuarli/stats) uploads a few hundred bytes every 10 to 30 seconds from every host for as long as the host is up; traced over 150 s it opened 15 sockets for 15 uploads, and the handshake is more CPU and more bytes than the upload it carries on both the agent and the ingest server. The agent cannot work around this: it has no access to the connection after the response.
+- **Recommendation:** Owner decision: whether the blocking client gains an opt-in single idle connection per Client (kept only after a fully read, length-delimited response; dropped on any error, on Connection: close from the peer, and after an idle bound; a request that fails on a reused connection before any response byte is retried once on a fresh one only when the caller marks it replayable), or stays pool-free with TLS session resumption verified and documented as the supported way to make repeat requests cheap. Acceptance for the first: a loopback test serves three sequential requests on one accepted connection, a server that closes between requests is retried transparently for a replayable request and surfaced for others, and the default behaviour and its Connection: close are unchanged. Acceptance for the second: a test shows the second HTTPS request to one origin resuming the first session, and the crate docs say so.
+- **Fix with:** architect
+- **Effort:** L
 
 ### SMOL-17 · P4 · Lint baseline: the Hyper fork inherits the upstream clippy restriction group and make lint reports about 2,400 diagnostics
 
