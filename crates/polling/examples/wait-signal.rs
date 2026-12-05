@@ -1,13 +1,4 @@
-#[cfg(all(
-    any(
-        target_vendor = "apple",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd",
-        target_os = "dragonfly",
-    ),
-    not(polling_test_poll_backend),
-))]
+#[cfg(all(target_os = "macos", not(polling_test_poll_backend)))]
 mod example {
     use polling::os::kqueue::{PollerKqueueExt, Signal};
     use polling::{Events, PollMode, Poller};
@@ -38,30 +29,12 @@ mod example {
     }
 }
 
-#[cfg(all(
-    any(
-        target_vendor = "apple",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd",
-        target_os = "dragonfly",
-    ),
-    not(polling_test_poll_backend),
-))]
+#[cfg(all(target_os = "macos", not(polling_test_poll_backend)))]
 fn main() {
     example::main2();
 }
 
-#[cfg(not(all(
-    any(
-        target_vendor = "apple",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd",
-        target_os = "dragonfly",
-    ),
-    not(polling_test_poll_backend),
-)))]
+#[cfg(not(all(target_os = "macos", not(polling_test_poll_backend))))]
 fn main() {
     eprintln!("This example is only supported on kqueue-based platforms.");
 }

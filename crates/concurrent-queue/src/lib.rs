@@ -630,7 +630,7 @@ impl<T: fmt::Debug> error::Error for ForcePushError<T> {}
 /// Equivalent to `atomic::fence(Ordering::SeqCst)`, but in some cases faster.
 #[inline]
 fn full_fence() {
-    #[cfg(all(any(target_arch = "x86", target_arch = "x86_64"), not(miri), not(loom)))]
+    #[cfg(all(target_arch = "x86_64", not(miri), not(loom)))]
     {
         use core::{arch::asm, cell::UnsafeCell};
         // HACK(stjepang): On x86 architectures there are two different ways of executing
@@ -646,10 +646,7 @@ fn full_fence() {
         // does not change the flag, should be slightly more efficient.
         // Refs: https://www.felixcloutier.com/x86/not
         unsafe {
-            #[cfg(target_pointer_width = "64")]
             asm!("lock not qword ptr [{0}]", in(reg) a.get(), options(nostack, preserves_flags));
-            #[cfg(target_pointer_width = "32")]
-            asm!("lock not dword ptr [{0:e}]", in(reg) a.get(), options(nostack, preserves_flags));
         }
         return;
     }

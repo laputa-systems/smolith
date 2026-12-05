@@ -60,7 +60,6 @@ pub use async_io::{
 #[doc(inline)]
 pub use {async_channel as channel, async_fs as fs, async_lock as lock, async_net as net};
 
-#[cfg(not(target_os = "espidf"))]
 #[doc(inline)]
 pub use async_process as process;
 

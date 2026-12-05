@@ -1,11 +1,8 @@
-//! Portable interface to epoll, kqueue, event ports, and poll.
+//! Portable interface to epoll and kqueue.
 //!
 //! Supported platforms:
-//! - [epoll](https://en.wikipedia.org/wiki/Epoll): Linux, Android, RedoxOS
-//! - [kqueue](https://en.wikipedia.org/wiki/Kqueue): macOS, iOS, tvOS, watchOS, visionOS, FreeBSD, NetBSD, OpenBSD,
-//!   DragonFly BSD
-//! - [event ports](https://illumos.org/man/port_create): illumos, Solaris
-//! - [poll](https://en.wikipedia.org/wiki/Poll_(Unix)): VxWorks, Fuchsia, HermitOS, other Unix systems
+//! - [epoll](https://en.wikipedia.org/wiki/Epoll): Linux
+//! - [kqueue](https://en.wikipedia.org/wiki/Kqueue): macOS
 //!
 //! By default, polling is done in oneshot mode, which means interest in I/O events needs to
 //! be re-enabled after an event is delivered if we're interested in the next event of the same
@@ -81,37 +78,12 @@ cfg_if! {
     if #[cfg(polling_test_poll_backend)] {
         mod poll;
         use poll as sys;
-    } else if #[cfg(any(
-        target_os = "linux",
-        target_os = "android",
-        target_os = "redox"
-    ))] {
+    } else if #[cfg(target_os = "linux")] {
         mod epoll;
         use epoll as sys;
-    } else if #[cfg(any(
-        target_os = "illumos",
-        target_os = "solaris",
-    ))] {
-        mod port;
-        use port as sys;
-    } else if #[cfg(any(
-        target_vendor = "apple",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd",
-        target_os = "dragonfly",
-    ))] {
+    } else if #[cfg(target_os = "macos")] {
         mod kqueue;
         use kqueue as sys;
-    } else if #[cfg(any(
-        target_os = "vxworks",
-        target_os = "hermit",
-        target_os = "fuchsia",
-        target_os = "horizon",
-        unix,
-    ))] {
-        mod poll;
-        use poll as sys;
     } else {
         compile_error!("polling does not support this target OS");
     }
@@ -231,7 +203,6 @@ impl Event {
     ///
     /// - `epoll`
     /// - `poll`
-    /// - Event Ports
     ///
     /// On other platforms, this function is a no-op.
     #[inline]
@@ -248,7 +219,6 @@ impl Event {
     ///
     /// - `epoll`
     /// - `poll`
-    /// - Event Ports
     ///
     /// On other platforms, this function is a no-op.
     #[inline]
@@ -266,7 +236,6 @@ impl Event {
     ///
     /// - `epoll`
     /// - `poll`
-    /// - Event Ports
     ///
     /// On other platforms, this function is a no-op.
     #[inline]
@@ -283,7 +252,6 @@ impl Event {
     ///
     /// - `epoll`
     /// - `poll`
-    /// - Event Ports
     ///
     /// On other platforms, this function is a no-op.
     #[inline]
@@ -301,7 +269,6 @@ impl Event {
     ///
     /// - `epoll`
     /// - `poll`
-    /// - Event Ports
     ///
     /// On other platforms, this always returns `false`.
     #[inline]
@@ -318,7 +285,6 @@ impl Event {
     ///
     /// - `epoll`
     /// - `poll`
-    /// - Event Ports
     ///
     /// On other platforms, this always returns `false`.
     #[inline]
@@ -444,7 +410,7 @@ impl Poller {
 
     /// Creates a poller without a timerfd.
     ///
-    /// On the Linux and Android epoll backend, deadlines go directly to the wait
+    /// On the Linux epoll backend, deadlines go directly to the wait
     /// operation. Timeout precision depends on the host's epoll ABI.
     /// Backends that already wait without a timerfd use their normal behavior.
     ///
@@ -453,7 +419,7 @@ impl Poller {
     /// Returns an I/O error if the poller or its notifier could not be created.
     pub fn new_without_timerfd() -> io::Result<Poller> {
         cfg_if! {
-            if #[cfg(all(any(target_os = "linux", target_os = "android"), not(polling_test_poll_backend)))] {
+            if #[cfg(all(target_os = "linux", not(polling_test_poll_backend)))] {
                 let poller = sys::Poller::new_without_timerfd()?;
             } else {
                 let poller = sys::Poller::new()?;
@@ -890,11 +856,6 @@ impl Events {
     /// ```
     #[inline]
     pub fn new() -> Self {
-        // ESP-IDF has a low amount of RAM, so we use a smaller default capacity.
-        #[cfg(target_os = "espidf")]
-        const DEFAULT_CAPACITY: usize = 32;
-
-        #[cfg(not(target_os = "espidf"))]
         const DEFAULT_CAPACITY: usize = 1024;
 
         Self::with_capacity(NonZeroUsize::new(DEFAULT_CAPACITY).unwrap())
@@ -1019,36 +980,8 @@ impl fmt::Debug for Events {
     }
 }
 
-#[cfg(all(
-    any(
-        target_os = "linux",
-        target_os = "android",
-        target_os = "redox",
-        target_os = "illumos",
-        target_os = "solaris",
-        target_vendor = "apple",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd",
-        target_os = "dragonfly",
-    ),
-    not(polling_test_poll_backend),
-))]
-#[cfg_attr(
-    docsrs,
-    doc(cfg(any(
-        target_os = "linux",
-        target_os = "android",
-        target_os = "redox",
-        target_os = "illumos",
-        target_os = "solaris",
-        target_vendor = "apple",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd",
-        target_os = "dragonfly",
-    )))
-)]
+#[cfg(all(any(target_os = "linux", target_os = "macos"), not(polling_test_poll_backend)))]
+#[cfg_attr(docsrs, doc(cfg(any(target_os = "linux", target_os = "macos"))))]
 mod raw_fd_impl {
     use crate::Poller;
     use std::os::unix::io::{AsFd, AsRawFd, BorrowedFd, RawFd};
@@ -1073,11 +1006,8 @@ impl fmt::Debug for Poller {
 }
 
 cfg_if! {
-    if #[cfg(any(unix, target_os = "hermit"))] {
-        #[cfg(unix)]
+    if #[cfg(unix)] {
         use std::os::unix::io::{AsRawFd, RawFd, AsFd, BorrowedFd};
-        #[cfg(target_os = "hermit")]
-        use std::os::hermit::io::{AsRawFd, RawFd, AsFd, BorrowedFd};
 
         /// A resource with a raw file descriptor.
         pub trait AsRawSource {

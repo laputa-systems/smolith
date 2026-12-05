@@ -10,7 +10,7 @@ For x86_64 musl, the workflow checks workspace libraries and tests excluding `la
 
 The recorded Linux glibc aarch64 sanitizer runs covered `wake_during_drop` with AddressSanitizer and `close_survives_force_push` with ThreadSanitizer, both using `-Zbuild-std`. Darwin sanitizers were not run. These narrow results do not qualify the entire runtime under sanitizers.
 
-Windows is unsupported. Its target reaches `compile_error!` in polling, async-io, and async-signal.
+The runtime supports Linux (x86_64 and aarch64, musl) and macOS (arm64). The crates carry no branches for other targets: `laputa-polling` has epoll and kqueue backends only, and `UPSTREAM.toml` records each trim as `platform_trim`. Windows is unsupported, and its target reaches `compile_error!` in polling, async-io, and async-signal.
 
 ## h12tiny
 
@@ -22,6 +22,5 @@ The WASM browser test harness is removed because its runtime dependency includes
 
 ## Execution gaps
 
-- BSD beyond macOS: run `cargo test -p laputa-polling -p laputa-async-io` on the actual target.
 - Linux musl x86_64 execution and a current full musl aarch64 suite, including `laputa-smol` and the HTTP crates, remain unverified by the recorded runs.
 - The protocol gate and the h12tiny integration tests need to be run on Linux before claiming those hosts passed after this move.

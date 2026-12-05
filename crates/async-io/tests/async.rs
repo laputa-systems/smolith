@@ -214,8 +214,7 @@ fn udp_connect() -> io::Result<()> {
     })
 }
 
-// This test is broken for now on OpenBSD: https://github.com/rust-lang/rust/issues/116523
-#[cfg(all(unix, not(target_os = "openbsd")))]
+#[cfg(unix)]
 #[test]
 fn uds_connect() -> io::Result<()> {
     future::block_on(async {
@@ -420,13 +419,10 @@ fn duplicate_socket_insert() -> io::Result<()> {
     })
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn abstract_socket() -> io::Result<()> {
     use std::ffi::OsStr;
-    #[cfg(target_os = "android")]
-    use std::os::android::net::SocketAddrExt;
-    #[cfg(target_os = "linux")]
     use std::os::linux::net::SocketAddrExt;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};

@@ -67,6 +67,7 @@ version = "0.3.0"
 upstream_name = "async-io"
 upstream_version = "2.6.0"
 license = "Apache-2.0 OR MIT"
+platform_trim = "Only the Linux and macOS paths remain: BSD, illumos, Android, ESP-IDF and other Unix socket and reactor branches are removed."
 
 [components.async-lock]
 upstream = "https://github.com/smol-rs/async-lock"
@@ -97,6 +98,7 @@ version = "0.3.0"
 upstream_name = "async-process"
 upstream_version = "2.5.0"
 license = "Apache-2.0 OR MIT"
+platform_trim = "Only the Linux and macOS paths remain: the QNX, VxWorks and ESP-IDF user and group ID types and the Android test shell are removed."
 
 [components.async-signal]
 upstream = "https://github.com/smol-rs/async-signal"
@@ -107,6 +109,7 @@ version = "0.3.0"
 upstream_name = "async-signal"
 upstream_version = "0.2.14"
 license = "Apache-2.0 OR MIT"
+platform_trim = "Only the Linux and macOS paths remain: the Haiku SIGIO gate is removed."
 
 [components.async-task]
 upstream = "https://github.com/smol-rs/async-task"
@@ -147,6 +150,7 @@ version = "0.3.0"
 upstream_name = "concurrent-queue"
 upstream_version = "2.5.0"
 license = "Apache-2.0 OR MIT"
+platform_trim = "Only x86_64 and aarch64 paths remain: the 32-bit x86 full-fence assembly is removed."
 
 [components.easy-parallel]
 upstream = "https://github.com/smol-rs/easy-parallel"
@@ -167,6 +171,7 @@ version = "0.3.0"
 upstream_name = "event-listener"
 upstream_version = "5.4.2"
 license = "Apache-2.0 OR MIT"
+platform_trim = "Only x86_64 and aarch64 paths remain: the 32-bit x86 full-fence assembly is removed."
 
 [components.event-listener-strategy]
 upstream = "https://github.com/smol-rs/event-listener-strategy"
@@ -187,6 +192,7 @@ version = "0.3.0"
 upstream_name = "fastrand"
 upstream_version = "2.5.0"
 license = "Apache-2.0 OR MIT"
+platform_trim = "Only 64-bit pointer widths remain and the wasm64 gate is removed; the wasm32 browser seeding path is unchanged."
 
 [components.fastrand-contrib]
 upstream = "https://github.com/smol-rs/fastrand-contrib"
@@ -237,6 +243,7 @@ version = "0.3.0"
 upstream_name = "polling"
 upstream_version = "3.11.0"
 license = "Apache-2.0 OR MIT"
+platform_trim = "Only the epoll (Linux) and kqueue (macOS) backends remain. The event ports backend, the BSD, Android, Redox, Hermit, ESP-IDF, Haiku, QNX and Vita branches, and the generic poll fallback outside the test backend are removed."
 
 [components.smol]
 upstream = "https://github.com/smol-rs/smol"
@@ -247,6 +254,7 @@ version = "0.3.0"
 upstream_name = "smol"
 upstream_version = "2.0.2"
 license = "Apache-2.0 OR MIT"
+platform_trim = "Only the Linux and macOS paths remain: the ESP-IDF process gate is removed."
 
 [components.smol-macros]
 upstream = "https://github.com/smol-rs/smol-macros"
@@ -282,6 +290,7 @@ version = "0.4.20-beta.2"
 upstream_name = "h2"
 upstream_version = "0.4.20"
 license = "MIT"
+platform_trim = "Only little-endian targets remain in the length-delimited codec."
 
 [components.hyper]
 family = "protocol"
@@ -300,4 +309,5 @@ package = "laputa-fastwebsockets-futures-lite"
 version = "0.10.2"
 upstream_name = "fastwebsockets"
 license = "Apache-2.0"
+platform_trim = "Only 64-bit pointer widths and little-endian targets remain."
 

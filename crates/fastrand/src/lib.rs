@@ -504,23 +504,6 @@ impl Rng {
         "Generates a random `i128` in the given range."
     );
 
-    #[cfg(target_pointer_width = "16")]
-    rng_integer!(
-        isize,
-        usize,
-        gen_u32,
-        gen_mod_u32,
-        "Generates a random `isize` in the given range."
-    );
-    #[cfg(target_pointer_width = "32")]
-    rng_integer!(
-        isize,
-        usize,
-        gen_u32,
-        gen_mod_u32,
-        "Generates a random `isize` in the given range."
-    );
-    #[cfg(target_pointer_width = "64")]
     rng_integer!(
         isize,
         usize,
@@ -643,23 +626,6 @@ impl Rng {
         "Generates a random `u128` in the given range."
     );
 
-    #[cfg(target_pointer_width = "16")]
-    rng_integer!(
-        usize,
-        usize,
-        gen_u32,
-        gen_mod_u32,
-        "Generates a random `usize` in the given range."
-    );
-    #[cfg(target_pointer_width = "32")]
-    rng_integer!(
-        usize,
-        usize,
-        gen_u32,
-        gen_mod_u32,
-        "Generates a random `usize` in the given range."
-    );
-    #[cfg(target_pointer_width = "64")]
     rng_integer!(
         usize,
         usize,

@@ -18,13 +18,7 @@ use slab::Slab;
 
 // Choose the proper implementation of `Registration` based on the target platform.
 cfg_if::cfg_if! {
-    if #[cfg(any(
-        target_vendor = "apple",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd",
-        target_os = "dragonfly",
-    ))] {
+    if #[cfg(target_os = "macos")] {
         mod kqueue;
         pub use kqueue::Registration;
     } else if #[cfg(unix)] {
@@ -45,13 +39,7 @@ enum Readiness {
     LevelStreams,
 }
 
-#[cfg(not(target_os = "espidf"))]
 const TIMER_QUEUE_SIZE: usize = 1000;
-
-/// ESP-IDF - being an embedded OS - does not need so many timers
-/// and this saves ~ 20K RAM which is a lot for an MCU with RAM < 400K
-#[cfg(target_os = "espidf")]
-const TIMER_QUEUE_SIZE: usize = 100;
 
 const READ: usize = 0;
 const WRITE: usize = 1;
