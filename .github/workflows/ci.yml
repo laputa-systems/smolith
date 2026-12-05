@@ -36,7 +36,7 @@ jobs:
           tools: kache
           lock: .github/tools.lock.json
       - id: repomod-kache
-        uses: laputa-systems/buildlib/kache-restore@232ff3c587ba7561129c22dbec21348ec315a534 # v0.9.0
+        uses: laputa-systems/buildlib/kache-restore@2da717c9157b9312f88972fd944c1f1f2a59d6af # v0.10.0
         with:
           target: native
       - name: clippy
@@ -53,7 +53,7 @@ jobs:
         run: tools/graph-gate.sh
       - name: advisory scan
         run: tools/advisory-scan.sh
-      - uses: laputa-systems/buildlib/kache-save@232ff3c587ba7561129c22dbec21348ec315a534 # v0.9.0
+      - uses: laputa-systems/buildlib/kache-save@2da717c9157b9312f88972fd944c1f1f2a59d6af # v0.10.0
         with:
           key: ${{ steps.repomod-kache.outputs.key }}
           cache-hit: ${{ steps.repomod-kache.outputs.cache-hit }}
@@ -113,14 +113,14 @@ jobs:
           tools: kache
           lock: .github/tools.lock.json
       - id: repomod-kache
-        uses: laputa-systems/buildlib/kache-restore@232ff3c587ba7561129c22dbec21348ec315a534 # v0.9.0
+        uses: laputa-systems/buildlib/kache-restore@2da717c9157b9312f88972fd944c1f1f2a59d6af # v0.10.0
         with:
           target: x86_64-unknown-linux-musl
       - name: musl libs and tests except laputa-smol
         run: cargo check --workspace --lib --tests --target x86_64-unknown-linux-musl --exclude laputa-smol
       - name: musl laputa-smol lib
         run: cargo check -p laputa-smol --lib --target x86_64-unknown-linux-musl
-      - uses: laputa-systems/buildlib/kache-save@232ff3c587ba7561129c22dbec21348ec315a534 # v0.9.0
+      - uses: laputa-systems/buildlib/kache-save@2da717c9157b9312f88972fd944c1f1f2a59d6af # v0.10.0
         with:
           key: ${{ steps.repomod-kache.outputs.key }}
           cache-hit: ${{ steps.repomod-kache.outputs.cache-hit }}
@@ -141,7 +141,7 @@ jobs:
           tools: kache
           lock: .github/tools.lock.json
       - id: repomod-kache
-        uses: laputa-systems/buildlib/kache-restore@232ff3c587ba7561129c22dbec21348ec315a534 # v0.9.0
+        uses: laputa-systems/buildlib/kache-restore@2da717c9157b9312f88972fd944c1f1f2a59d6af # v0.10.0
         with:
           target: native
       - name: isolated library checks
@@ -170,7 +170,7 @@ jobs:
           check laputa-piper --no-default-features --features portable-atomic
           check laputa-async-channel --no-default-features
           check laputa-async-channel --no-default-features --features portable-atomic
-      - uses: laputa-systems/buildlib/kache-save@232ff3c587ba7561129c22dbec21348ec315a534 # v0.9.0
+      - uses: laputa-systems/buildlib/kache-save@2da717c9157b9312f88972fd944c1f1f2a59d6af # v0.10.0
         with:
           key: ${{ steps.repomod-kache.outputs.key }}
           cache-hit: ${{ steps.repomod-kache.outputs.cache-hit }}
