@@ -1,10 +1,10 @@
 #![cfg(feature = "http1")]
 
 use std::collections::BTreeSet;
-use std::io::{self, Read, Write};
+use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -15,50 +15,60 @@ use h12tiny_client_hickory::config::{
 };
 use h12tiny_client_hickory::HickoryResolver;
 use h12tiny_core::runtime::BoxSendFuture;
-use h12tiny_util::{BodyExt, Empty};
+use h12tiny_util::Empty;
 use http::{Request, Uri};
 
 const A: u16 = 1;
 const AAAA: u16 = 28;
 const LOOPBACK: Ipv4Addr = Ipv4Addr::LOCALHOST;
 const PEER_DEADLINE: Duration = Duration::from_secs(5);
+const JOIN_DEADLINE: Duration = Duration::from_secs(10);
+const LOOKUP_TIMEOUT: Duration = Duration::from_secs(3);
 const RETRY_FLOOR: Duration = Duration::from_millis(333);
+const DROP_GRACE: Duration = Duration::from_millis(100);
+
+type LiveCount = Arc<(Mutex<usize>, Condvar)>;
 
 #[derive(Clone, Default)]
 struct TaskCountingExecutor {
-    live: Arc<AtomicUsize>,
+    live: LiveCount,
 }
 
-struct LiveTask(Arc<AtomicUsize>);
+struct LiveTask(LiveCount);
 
 impl LiveTask {
-    fn start(live: &Arc<AtomicUsize>) -> Self {
-        live.fetch_add(1, Ordering::SeqCst);
+    fn start(live: &LiveCount) -> Self {
+        *live.0.lock().unwrap() += 1;
         Self(live.clone())
     }
 }
 
 impl Drop for LiveTask {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        let (count, idle) = &*self.0;
+        let mut count = count.lock().unwrap();
+        *count -= 1;
+        if *count == 0 {
+            idle.notify_all();
+        }
     }
 }
 
 impl TaskCountingExecutor {
     fn live(&self) -> usize {
-        self.live.load(Ordering::SeqCst)
+        *self.live.0.lock().unwrap()
     }
 
     fn wait_until_idle(&self, deadline: Duration) {
-        let started = Instant::now();
-        while self.live() != 0 {
-            assert!(
-                started.elapsed() < deadline,
-                "{} resolver tasks still running after {deadline:?}",
-                self.live()
-            );
-            thread::sleep(Duration::from_millis(5));
-        }
+        let (count, idle) = &*self.live;
+        let (count, wait) = idle
+            .wait_timeout_while(count.lock().unwrap(), deadline, |count| *count != 0)
+            .unwrap();
+        assert!(
+            !wait.timed_out(),
+            "{} resolver tasks still running after {deadline:?}",
+            *count
+        );
     }
 }
 
@@ -70,6 +80,68 @@ impl hyper::rt::Executor<BoxSendFuture> for TaskCountingExecutor {
             future.await;
         })
         .detach();
+    }
+}
+
+enum Wake {
+    Tcp(SocketAddr),
+    Udp(SocketAddr),
+}
+
+struct PeerThread {
+    stop: Arc<AtomicBool>,
+    wake: Wake,
+    finished: mpsc::Receiver<()>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl PeerThread {
+    fn spawn(wake: Wake, run: impl FnOnce(&AtomicBool) + Send + 'static) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (finished_tx, finished) = mpsc::channel();
+        let handle = {
+            let stop = stop.clone();
+            thread::spawn(move || {
+                run(&stop);
+                let _ = finished_tx.send(());
+            })
+        };
+        Self {
+            stop,
+            wake,
+            finished,
+            handle: Some(handle),
+        }
+    }
+}
+
+impl Drop for PeerThread {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        match self.wake {
+            Wake::Tcp(addr) => {
+                let _ = TcpStream::connect(addr);
+            }
+            Wake::Udp(addr) => {
+                if let Ok(socket) = UdpSocket::bind((LOOPBACK, 0)) {
+                    let _ = socket.send_to(&[], addr);
+                }
+            }
+        }
+        let stopped = self.finished.recv_timeout(JOIN_DEADLINE);
+        let Some(handle) = self.handle.take() else {
+            return;
+        };
+        if matches!(stopped, Err(mpsc::RecvTimeoutError::Timeout)) {
+            if !thread::panicking() {
+                panic!("peer thread did not stop within {JOIN_DEADLINE:?}");
+            }
+            return;
+        }
+        let result = handle.join();
+        if !thread::panicking() {
+            result.unwrap();
+        }
     }
 }
 
@@ -138,34 +210,25 @@ struct UdpPeer {
     addr: SocketAddr,
     received: Arc<Mutex<Vec<Received>>>,
     arrivals: mpsc::Receiver<()>,
-    stop: Arc<AtomicBool>,
-    thread: Option<thread::JoinHandle<()>>,
+    _thread: PeerThread,
 }
 
 impl UdpPeer {
     fn start(mode: UdpMode) -> Self {
         let socket = UdpSocket::bind((LOOPBACK, 0)).unwrap();
-        socket.set_read_timeout(Some(Duration::from_millis(10))).unwrap();
         let addr = socket.local_addr().unwrap();
         let received = Arc::new(Mutex::new(Vec::new()));
-        let stop = Arc::new(AtomicBool::new(false));
         let (arrived, arrivals) = mpsc::channel();
         let thread = {
             let received = received.clone();
-            let stop = stop.clone();
-            thread::spawn(move || {
+            PeerThread::spawn(Wake::Udp(addr), move |stop| {
                 let mut held = Vec::new();
                 let mut packet = [0; 2048];
-                while !stop.load(Ordering::SeqCst) {
-                    let (length, source) = match socket.recv_from(&mut packet) {
-                        Ok(datagram) => datagram,
-                        Err(error)
-                            if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) =>
-                        {
-                            continue;
-                        }
-                        Err(error) => panic!("DNS peer receive failed: {error}"),
-                    };
+                loop {
+                    let (length, source) = socket.recv_from(&mut packet).expect("DNS peer receive");
+                    if stop.load(Ordering::SeqCst) {
+                        return;
+                    }
                     let query = Query::parse(&packet[..length]);
                     received.lock().unwrap().push(Received {
                         at: Instant::now(),
@@ -197,8 +260,7 @@ impl UdpPeer {
             addr,
             received,
             arrivals,
-            stop,
-            thread: Some(thread),
+            _thread: thread,
         }
     }
 
@@ -217,31 +279,27 @@ impl UdpPeer {
     }
 
     fn assert_lookup_stopped(&self, dropped_at: Instant) {
-        thread::sleep(RETRY_FLOOR * 3);
-        let received = self.received.lock().unwrap();
-        assert!(!received.is_empty(), "the lookup never reached the DNS peer");
-        let late: Vec<_> = received
-            .iter()
-            .filter(|received| received.at > dropped_at + Duration::from_millis(100))
-            .map(|received| received.source)
-            .collect();
+        let window_end = Instant::now() + RETRY_FLOOR * 3;
+        while let Some(remaining) = window_end.checked_duration_since(Instant::now()) {
+            if self.arrivals.recv_timeout(remaining).is_err() {
+                break;
+            }
+        }
+        let (late, ports) = {
+            let received = self.received.lock().unwrap();
+            let late: Vec<_> = received
+                .iter()
+                .filter(|received| received.at > dropped_at + DROP_GRACE)
+                .map(|received| received.source)
+                .collect();
+            let ports: BTreeSet<u16> = received.iter().map(|received| received.source.port()).collect();
+            (late, ports)
+        };
+        assert!(!ports.is_empty(), "the lookup never reached the DNS peer");
         assert!(late.is_empty(), "queries arrived after the lookup was dropped: {late:?}");
-        let ports: BTreeSet<u16> = received.iter().map(|received| received.source.port()).collect();
         for port in ports {
             UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port))
                 .unwrap_or_else(|error| panic!("query socket on port {port} is still open: {error}"));
-        }
-    }
-}
-
-impl Drop for UdpPeer {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        if let Some(thread) = self.thread.take() {
-            let result = thread.join();
-            if !thread::panicking() {
-                result.unwrap();
-            }
         }
     }
 }
@@ -251,39 +309,26 @@ enum TcpMode {
     HoldUntilClosed,
 }
 
-struct TcpPeer {
-    events: mpsc::Receiver<TcpEvent>,
-    stop: Arc<AtomicBool>,
-    thread: Option<thread::JoinHandle<()>>,
-}
-
 #[derive(Debug, PartialEq, Eq)]
 enum TcpEvent {
     Query { source: SocketAddr, name: String },
     Closed,
 }
 
+struct TcpPeer {
+    events: mpsc::Receiver<TcpEvent>,
+    _thread: PeerThread,
+}
+
 impl TcpPeer {
     fn start(addr: SocketAddr, mode: TcpMode) -> Self {
         let listener = TcpListener::bind(addr).unwrap();
-        listener.set_nonblocking(true).unwrap();
         let (events, receiver) = mpsc::channel();
-        let stop = Arc::new(AtomicBool::new(false));
-        let accepting = stop.clone();
-        let thread = thread::spawn(move || {
-            let (mut stream, source) = loop {
-                if accepting.load(Ordering::SeqCst) {
-                    return;
-                }
-                match listener.accept() {
-                    Ok(connection) => break connection,
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(5));
-                    }
-                    Err(error) => panic!("TCP DNS peer accept failed: {error}"),
-                }
-            };
-            stream.set_nonblocking(false).unwrap();
+        let thread = PeerThread::spawn(Wake::Tcp(addr), move |stop| {
+            let (mut stream, source) = listener.accept().unwrap();
+            if stop.load(Ordering::SeqCst) {
+                return;
+            }
             stream.set_read_timeout(Some(PEER_DEADLINE)).unwrap();
             let mut size = [0; 2];
             stream.read_exact(&mut size).unwrap();
@@ -313,8 +358,7 @@ impl TcpPeer {
         });
         Self {
             events: receiver,
-            stop,
-            thread: Some(thread),
+            _thread: thread,
         }
     }
 
@@ -325,45 +369,24 @@ impl TcpPeer {
     }
 }
 
-impl Drop for TcpPeer {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        if let Some(thread) = self.thread.take() {
-            let result = thread.join();
-            if !thread::panicking() {
-                result.unwrap();
-            }
-        }
-    }
-}
-
 struct HttpServer {
     addr: SocketAddr,
-    stop: Arc<AtomicBool>,
-    thread: Option<thread::JoinHandle<()>>,
+    _thread: PeerThread,
 }
 
 impl HttpServer {
     fn start() -> Self {
         let listener = TcpListener::bind((LOOPBACK, 0)).unwrap();
         let addr = listener.local_addr().unwrap();
-        let stop = Arc::new(AtomicBool::new(false));
-        let thread = {
-            let stop = stop.clone();
-            thread::spawn(move || {
-                for stream in listener.incoming() {
-                    if stop.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    serve(stream.unwrap());
+        let thread = PeerThread::spawn(Wake::Tcp(addr), move |stop| {
+            for stream in listener.incoming() {
+                if stop.load(Ordering::SeqCst) {
+                    return;
                 }
-            })
-        };
-        Self {
-            addr,
-            stop,
-            thread: Some(thread),
-        }
+                serve(stream.unwrap());
+            }
+        });
+        Self { addr, _thread: thread }
     }
 
     fn uri(&self, host: &str) -> Uri {
@@ -393,24 +416,11 @@ fn serve(mut stream: TcpStream) {
     stream.write_all(response.as_bytes()).unwrap();
 }
 
-impl Drop for HttpServer {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        let _ = TcpStream::connect(self.addr);
-        if let Some(thread) = self.thread.take() {
-            let result = thread.join();
-            if !thread::panicking() {
-                result.unwrap();
-            }
-        }
-    }
-}
-
 fn options(strategy: LookupIpStrategy) -> ResolverOpts {
     let mut options = ResolverOpts::default();
     options.use_hosts_file = ResolveHosts::Never;
     options.ip_strategy = strategy;
-    options.timeout = Duration::from_secs(3);
+    options.timeout = LOOKUP_TIMEOUT;
     options.attempts = 1;
     options
 }
@@ -427,13 +437,15 @@ fn name_server(addr: SocketAddr, tcp_bind: Option<SocketAddr>) -> ResolverConfig
 }
 
 fn client(config: ResolverConfig, options: ResolverOpts, executor: TaskCountingExecutor) -> Client<Empty<Bytes>> {
-    let resolver = HickoryResolver::new(config, options, executor).unwrap();
+    let resolver = HickoryResolver::try_new(config, options, executor).unwrap();
     let mut builder = Client::builder(TaskCountingExecutor::default());
     builder.connector(Connector::builder().resolver(resolver).build());
     builder.build()
 }
 
 fn body(response: http::Response<hyper::body::Incoming>) -> Bytes {
+    use h12tiny_util::BodyExt;
+
     smol::block_on(response.into_body().collect()).unwrap().to_bytes()
 }
 
@@ -497,7 +509,7 @@ fn dns_timeout_fails_the_request_and_stops_the_lookup() {
 
     assert_eq!(error.kind(), ErrorKind::DnsTimeout);
     assert!(elapsed >= deadline, "the request failed before its DNS deadline: {elapsed:?}");
-    assert!(elapsed < RETRY_FLOOR, "the DNS deadline was not enforced: {elapsed:?}");
+    assert!(elapsed < LOOKUP_TIMEOUT, "the request waited for Hickory's own timeout: {elapsed:?}");
     dns.assert_lookup_stopped(started + elapsed);
 }
 

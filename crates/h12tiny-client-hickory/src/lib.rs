@@ -33,7 +33,7 @@
 //!
 //! let name_server = NameServerConfig::udp_and_tcp(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 53)));
 //! let config = ResolverConfig::from_name_servers(vec![name_server]);
-//! let resolver = HickoryResolver::new(config, ResolverOpts::default(), SmolExecutor)?;
+//! let resolver = HickoryResolver::try_new(config, ResolverOpts::default(), SmolExecutor)?;
 //! let connector = Connector::builder().resolver(resolver).build();
 //! # drop(connector);
 //! # Ok::<(), h12tiny_client_hickory::NetError>(())
@@ -81,7 +81,7 @@ impl HickoryResolver {
     /// # Errors
     ///
     /// Returns Hickory's error when it rejects the configuration.
-    pub fn new<E>(
+    pub fn try_new<E>(
         config: config::ResolverConfig,
         options: config::ResolverOpts,
         executor: E,
