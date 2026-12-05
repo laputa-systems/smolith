@@ -3,11 +3,13 @@
 test:
 	cargo test --workspace
 	cargo test -p h12tiny --all-features
+	cargo test -p h12tiny-client-hickory --all-features
 	cargo test -p laputa-hyper-futures-lite --features full --lib --tests
 
 lint:
 	cargo clippy --workspace --all-targets
 	cargo clippy -p h12tiny --all-targets --all-features
+	cargo clippy -p h12tiny-client-hickory --all-targets --all-features
 	cargo clippy -p laputa-hyper-futures-lite --all-targets --features full
 
 publish-plan:

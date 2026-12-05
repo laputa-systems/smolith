@@ -14,6 +14,18 @@ default connector performs DNS, TCP, Rustls, and ALPN; a custom `Dialer`
 owns transport selection. The client normalizes Host and HTTP/1 request
 targets and uses the `http` URI types without a URL stack.
 
+The default connector resolves names with `SystemResolver`, which runs the
+platform resolver on a blocking thread and has no cache or resolver timeout of
+its own. `ConnectorBuilder::resolver` replaces it. The unpublished
+`h12tiny-client-hickory` crate provides `HickoryResolver`, which queries
+explicitly configured name servers with the owned Hickory DNS packages on the
+`async-io` reactor and reads no system resolver configuration. Dropping its
+resolution future, including when the DNS deadline expires, closes that
+lookup's UDP sockets and stops its retries. A TCP connection to a name server
+is shared by later lookups and closes, with every resolver background task,
+when the resolver is dropped. Hickory's response cache follows the caller's
+`ResolverOpts`.
+
 Cleartext defaults to HTTP/1.1 when H1 is compiled, and to prior-knowledge H2
 in an H2-only build. A dual-protocol client can explicitly select plaintext
 H2 with `Protocol::Http2Only`.

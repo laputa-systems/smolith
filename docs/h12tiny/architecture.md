@@ -9,6 +9,7 @@ The futures-I/O protocol crates own HTTP framing and protocol state.
 | --- | --- | --- |
 | `h12tiny-core` | Futures-I/O/Hyper adapters and runtime-neutral executor/timer adapters | No connector, pool, listener, TLS, or application policy |
 | `h12tiny-client` | Async DNS/TCP, TLS/ALPN, request normalization, H1/H2 handshakes, and per-origin pool | No server or routing code |
+| `h12tiny-client-hickory` | Opt-in Hickory DNS `Resolver` on the `async-io` reactor; unpublished while its Hickory packages come from git | No connector, pool, or system resolver configuration |
 | `h12tiny-client-normalize` | Direct-origin URI, Host, and HTTP/1 target normalization | No transport or protocol framing |
 | `h12tiny-client-sync` | Blocking direct-origin HTTP/1.1 serialization and response framing | No futures, runtime, H2, pool, proxy, or upgrade |
 | `h12tiny-tls-system` | Operating-system TLS trust and refresh for both clients | No HTTP framing, pooling, or application policy |

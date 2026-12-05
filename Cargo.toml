@@ -30,6 +30,7 @@ members = [
     "crates/h12tiny",
     "crates/h12tiny-core",
     "crates/h12tiny-client",
+    "crates/h12tiny-client-hickory",
     "crates/h12tiny-client-normalize",
     "crates/h12tiny-client-sync",
     "crates/h12tiny-server",
@@ -106,3 +107,5 @@ h12tiny-web = { version = "0.9.0", path = "crates/h12tiny-web", default-features
 h2 = { package = "laputa-h2-futures-lite", version = "=0.4.20-beta.2", path = "crates/laputa-h2-futures-lite", default-features = false }
 hyper = { package = "laputa-hyper-futures-lite", version = "=1.12.0-beta.1", path = "crates/laputa-hyper-futures-lite", default-features = false }
 fastwebsockets = { package = "laputa-fastwebsockets-futures-lite", version = "0.10.2", path = "crates/laputa-fastwebsockets-futures-lite" }
+
+hickory-resolver = { package = "laputa-hickory-resolver", version = "=0.26.3", git = "https://github.com/laputa-systems/hickory-dns.git", rev = "08a36d601829e70096ed7eb1d18ce5eb23b43325", default-features = false }
