@@ -86,6 +86,9 @@ echo "nghttp independent check: $https_url"
 nghttp -y -nv "$https_url"
 
 repo_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+# shellcheck source=scripts/registry-env.sh
+. "$repo_dir/scripts/registry-env.sh"
+export_named_registries "$repo_dir"
 echo "h12tiny client -> independent H2 endpoint: $nghttpd_url"
 (cd / && cargo run --manifest-path "$repo_dir/Cargo.toml" -p h12tiny --release \
     --features client,http1,http2,tls --example client-load -- \

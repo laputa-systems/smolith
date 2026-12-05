@@ -24,6 +24,9 @@ fail() {
 SCRIPT_DIR=$(CDPATH= cd -P "$(dirname "$0")" && pwd -P) || fail "cannot locate script directory"
 ROOT=$(CDPATH= cd -P "$SCRIPT_DIR/.." && pwd -P) || fail "cannot locate repository root"
 cd "$ROOT"
+# shellcheck source=scripts/registry-env.sh
+. "$SCRIPT_DIR/registry-env.sh"
+export_named_registries "$ROOT"
 
 for command_name in awk cargo cp dirname git grep mkdir mktemp mv python3 rm rustup sed sleep sort; do
     command -v "$command_name" >/dev/null 2>&1 || fail "required command not found: $command_name"

@@ -19,7 +19,7 @@ Runtime crates share the version in `Cargo.toml`. HTTP crates share a separate v
 - `make publish-plan` prints the package order and the versions a release would use. `make publish-dry-run` checks that plan in a temporary clone. `make publish` bumps, commits, tags, and publishes publicly, then privately. Details are in [release](docs/release.md).
 - `tests/consumer/check.sh` checks an external runtime consumer.
 
-`rust-toolchain.toml` pins the development toolchain. Cargo dependencies resolve through the source replacement in `.cargo/config.toml`.
+`rust-toolchain.toml` pins the development toolchain. Cargo dependencies resolve through the source replacement in `.cargo/config.toml`, which also names the `mycrates` registry for the `laputa-hickory-*` packages. Tools that run Cargo from `/` skip that file, so they export its named registries: `tools/graph_gate.py` itself, shell scripts through `scripts/registry-env.sh`.
 
 ## Invariants
 
