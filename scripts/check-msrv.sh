@@ -4,6 +4,9 @@ set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
+# shellcheck source=scripts/registry-env.sh
+. "$root/scripts/registry-env.sh"
+export_named_registries "$root"
 installed_toolchains=''
 
 json() {

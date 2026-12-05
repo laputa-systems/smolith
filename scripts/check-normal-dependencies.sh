@@ -8,6 +8,9 @@ set -eu
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 manifest="$script_dir/../crates/h12tiny/Cargo.toml"
+# shellcheck source=scripts/registry-env.sh
+. "$script_dir/registry-env.sh"
+export_named_registries "$script_dir/.."
 
 if [ "$#" -eq 0 ]; then
     set -- --features full
