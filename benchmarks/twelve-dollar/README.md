@@ -1,12 +1,20 @@
 # Twelve Dollar Server Challenge, measured locally
 
+**Retired by owner direction on 2026-12-09.** The Twelve Dollar HTTP benchmark
+campaign is cancelled. This directory and the procedures below are retained
+as historical material, not an active measurement or optimization queue.
+Host availability and a generic "resume the roadmap" do not reopen it.
+The remaining campaign was not qualified; recorded results retain their
+original limitations. Runtime and HTTP library work continues through the
+[roadmap](../../docs/roadmap.md).
+
 A contained benchmark application for the
 [Twelve Dollar Server Challenge](https://github.com/arjaythedev/twelve-dollar-server-challenge),
 built on h12tiny's server, router, and body utilities. Every result is measured
 on this machine; nothing is submitted, and the numbers are not comparable to
 the leaderboard.
 
-## Setup
+## Historical setup
 
 Requirements: Rust from the pinned `rust-toolchain.toml`, Node.js 18 or newer,
 `sqlite3`, Docker, and `jaq`.
@@ -19,11 +27,12 @@ bash benchmarks/twelve-dollar/setup.sh
 `.work/twelve-dollar/challenge`, builds `seed/feed.db`, and asserts that the
 checkout is still clean. It never refreshes an existing clone.
 
-Run `bash benchmarks/twelve-dollar/run.sh box ceiling` before `box search` and
-`box confirm`. Select `--mode nginx` or `--mode direct` for each search and
-confirmation. A deferred search or confirmation can be resumed with the same
-command, revision, reader count, and measured ceiling. Results and search state
-live under `.work/twelve-dollar/`.
+The historical procedure ran `bash benchmarks/twelve-dollar/run.sh box ceiling`
+before `box search` and `box confirm`, selecting `--mode nginx` or
+`--mode direct` for each search and confirmation. Its resume state required
+the same command, revision, reader count and measured ceiling. Results and
+search state lived under `.work/twelve-dollar/`; these mechanics do not
+authorize resuming the retired campaign.
 
 ## Measured configuration
 
