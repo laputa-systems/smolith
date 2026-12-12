@@ -1,7 +1,16 @@
 Prefix: SMOL
-Next: 33
+Next: 34
 
 HTTP findings use the H12T prefix and stay in [docs/h12tiny/TODO.md](docs/h12tiny/TODO.md). Their numbers are unchanged.
+
+### SMOL-33 · P3 · Release the response shutdown handle to h12tiny-client-sync 0.9 consumers
+
+- **Area:** HTTP client
+- **Where:** `crates/h12tiny-client-sync/src/lib.rs`; parked branch `backport/h12tiny-0.9-response-shutdown` (`448a24c`, based on the 0.9.0 release commit `a46e540`)
+- **Problem:** #12 added the shutdown-only handle for a blocking response body on main. ctrs uses the published h12tiny-client-sync 0.9.0, so a cancelled pull still waits out a stalled body read until the read deadline. The backport branch carries the same handle onto 0.9.0, but it has not been verified or published.
+- **Recommendation:** Either publish the backport as a 0.9 patch release or move ctrs to the next release that contains #12, then delete the branch.
+- **Fix with:** none
+- **Effort:** S
 
 ### SMOL-14 · P3 · h12tiny-server: an established HTTP/2 connection with no streams has no idle bound
 
