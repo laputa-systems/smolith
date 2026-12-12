@@ -139,6 +139,12 @@ impl Mock<frame::Headers> {
         Mock(frame)
     }
 
+    pub fn priority(mut self, dependency: StreamId, weight: u8, exclusive: bool) -> Self {
+        self.0
+            .set_priority(frame::StreamDependency::new(dependency, weight, exclusive));
+        self
+    }
+
     pub fn response<S>(self, status: S) -> Self
     where
         S: TryInto<http::StatusCode>,

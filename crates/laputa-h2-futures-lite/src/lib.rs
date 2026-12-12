@@ -241,7 +241,9 @@ mod share;
 pub mod fuzz_bridge;
 
 pub use crate::error::{Error, Reason};
-pub use crate::share::{FlowControl, Ping, PingPong, Pong, RecvStream, SendStream, StreamId};
+#[doc(inline)]
+pub use crate::frame::{decode_headers, Error as FrameError};
+pub use crate::share::{FlowControl, Ping, PingPong, Pong, ReceivedFrameBytes, RecvStream, SendStream, StreamId};
 
 #[cfg(feature = "unstable")]
 pub use codec::{Codec, SendError, UserError};

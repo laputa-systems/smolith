@@ -232,6 +232,16 @@ def check_metadata(metadata_json, versions, upstream_names, label=""):
             if p["source"] is not None:
                 raise ValueError(f"[{label}] Owned component {pname} resolved from non-path source: {p['source']}")
 
+def named_registry_env(root_dir):
+    # Cargo runs from / below so the committed source replacement does not
+    # apply. Workspace manifests still select named registries, so pass each
+    # [registries.NAME] index from the repository configuration.
+    env = os.environ.copy()
+    config = load_toml(os.path.join(root_dir, ".cargo", "config.toml"))
+    for name, registry in config.get("registries", {}).items():
+        env[f"CARGO_REGISTRIES_{name.upper().replace('-', '_')}_INDEX"] = registry["index"]
+    return env
+
 def run_gate():
     root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
     print(f"Running graph gate on {root_dir}")
@@ -256,6 +266,8 @@ def run_gate():
     for t in ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"]:
         if t in installed_targets:
             test_targets.append(t)
+
+    registry_env = named_registry_env(root_dir)
 
     # 3. Feature combinations
     feature_combos = [
@@ -291,7 +303,7 @@ def run_gate():
             # Resolve crates.io. The repository source replacement cannot see
             # every locked crate, and a path or registry identity does not
             # depend on that mirror.
-            output = subprocess.check_output(cmd, cwd="/", text=True)
+            output = subprocess.check_output(cmd, cwd="/", text=True, env=registry_env)
             check_metadata(output, versions, upstream_names, label)
 
     print(f"GRAPH GATE PASSED: all {len(versions)} owned packages resolved to path sources, no upstream packages in normal/build paths, no Tokio in any dependency, one version per owned package, no unpublished paths or workspace patches.")

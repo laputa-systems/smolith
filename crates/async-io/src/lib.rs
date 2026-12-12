@@ -17,9 +17,8 @@
 //! The purpose of this thread is to wait for I/O events reported by the operating system, and then
 //! wake appropriate futures blocked on I/O or timers when they can be resumed.
 //!
-//! To wait for the next I/O event, the "async-io" thread uses [epoll] on Linux/Android/illumos,
-//! [kqueue] on macOS/iOS/BSD, and [event ports] on illumos/Solaris. That
-//! functionality is provided by the [`polling`] crate.
+//! To wait for the next I/O event, the "async-io" thread uses [epoll] on Linux and
+//! [kqueue] on macOS. That functionality is provided by the [`polling`] crate.
 //!
 //! However, note that you can also process I/O events and wake futures on any thread using the
 //! [`block_on()`] function. The "async-io" thread is therefore just a fallback mechanism
@@ -27,7 +26,6 @@
 //!
 //! [epoll]: https://en.wikipedia.org/wiki/Epoll
 //! [kqueue]: https://en.wikipedia.org/wiki/Kqueue
-//! [event ports]: https://illumos.org/man/port_create
 //! [`polling`]: https://docs.rs/polling
 //!
 //! # Examples
@@ -91,6 +89,68 @@ pub mod os;
 
 pub use driver::block_on;
 pub use reactor::{Readable, ReadableOwned, Writable, WritableOwned};
+
+/// Initializes this process's reactor without a timerfd.
+///
+/// Call at startup before using async I/O or timers. On the Linux
+/// epoll backend, the host's epoll wait ABI determines timeout precision.
+///
+/// # Errors
+///
+/// Returns [`io::ErrorKind::AlreadyExists`] if the reactor has already been
+/// initialized, or an I/O error if the poller could not be created.
+pub fn initialize_reactor_without_timerfd() -> io::Result<()> {
+    Reactor::initialize_without_timerfd()
+}
+
+/// Initializes the Linux reactor for byte streams.
+///
+/// Call at startup before using async I/O or timers. The reactor uses
+/// level-triggered read and write readiness and passes deadlines directly to
+/// epoll. File descriptors are registered on the first readiness request.
+///
+/// # Errors
+///
+/// Returns [`io::ErrorKind::AlreadyExists`] if the reactor is initialized,
+/// [`io::ErrorKind::Unsupported`] on a Linux build using the test poll backend,
+/// or an I/O error if epoll initialization fails.
+#[cfg(target_os = "linux")]
+pub fn initialize_stream_reactor() -> io::Result<()> {
+    Reactor::initialize_stream_reactor(None, polling::Poller::new_without_timerfd)
+}
+
+/// Initializes the Linux byte-stream reactor using an owned epoll descriptor.
+///
+/// Supply an empty, exclusively owned epoll instance with close-on-exec set.
+/// Call at startup before using async I/O or timers.
+///
+/// # Errors
+///
+/// Returns an error if the reactor is already initialized, the supplied
+/// descriptor cannot initialize the reactor, or the test backend is selected.
+#[cfg(target_os = "linux")]
+pub fn initialize_stream_reactor_with_epoll(epoll: std::os::fd::OwnedFd) -> io::Result<()> {
+    Reactor::initialize_stream_reactor(None, || polling::Poller::from_epoll(epoll))
+}
+
+/// Initializes the Linux byte-stream reactor without a background driver.
+///
+/// Supply an empty, exclusively owned epoll instance with close-on-exec set.
+/// Call during single-threaded startup, before using [`block_on`], async I/O or
+/// timers. The calling thread owns the reactor for the process lifetime. Only
+/// that thread may call [`block_on`], and I/O and timers make progress while
+/// it drives a future. Other threads may wake its tasks.
+///
+/// # Errors
+///
+/// Returns an error if the reactor is already initialized, the supplied
+/// descriptor cannot initialize the reactor, or the test backend is selected.
+#[cfg(target_os = "linux")]
+pub fn initialize_caller_driven_stream_reactor(epoll: std::os::fd::OwnedFd) -> io::Result<()> {
+    Reactor::initialize_stream_reactor(Some(std::thread::current().id()), || {
+        polling::Poller::from_epoll(epoll)
+    })
+}
 
 /// A future or stream that emits timed events.
 ///
@@ -518,11 +578,10 @@ impl Stream for Timer {
 /// Async adapter for I/O types.
 ///
 /// This type puts an I/O handle into non-blocking mode, registers it in
-/// [epoll]/[kqueue]/[event ports], and then provides an async interface for it.
+/// [epoll]/[kqueue], and then provides an async interface for it.
 ///
 /// [epoll]: https://en.wikipedia.org/wiki/Epoll
 /// [kqueue]: https://en.wikipedia.org/wiki/Kqueue
-/// [event ports]: https://illumos.org/man/port_create
 ///
 /// # Caveats
 ///
@@ -628,13 +687,12 @@ impl<T: AsFd> Async<T> {
     /// Creates an async I/O handle.
     ///
     /// This method will put the handle in non-blocking mode and register it in
-    /// [epoll]/[kqueue]/[event ports].
+    /// [epoll]/[kqueue].
     ///
     /// The handle must implement `AsFd`.
     ///
     /// [epoll]: https://en.wikipedia.org/wiki/Epoll
     /// [kqueue]: https://en.wikipedia.org/wiki/Kqueue
-    /// [event ports]: https://illumos.org/man/port_create
     ///
     /// # Examples
     ///
@@ -656,13 +714,12 @@ impl<T: AsFd> Async<T> {
 
     /// Creates an async I/O handle without setting it to non-blocking mode.
     ///
-    /// This method will register the handle in [epoll]/[kqueue]/[event ports].
+    /// This method will register the handle in [epoll]/[kqueue].
     ///
     /// The handle must implement `AsFd`.
     ///
     /// [epoll]: https://en.wikipedia.org/wiki/Epoll
     /// [kqueue]: https://en.wikipedia.org/wiki/Kqueue
-    /// [event ports]: https://illumos.org/man/port_create
     ///
     /// # Caveats
     ///
@@ -1424,13 +1481,48 @@ impl Async<TcpStream> {
 
         // Begin async connect.
         let socket = connect(sock_addr, domain, Some(rn::ipproto::TCP))?;
-        // Use new_nonblocking because connect already sets socket to non-blocking mode.
-        let stream = Async::new_nonblocking(TcpStream::from(socket))?;
+        Self::finish_connect(TcpStream::from(socket)).await
+    }
+
+    /// Connects an owned Linux TCP socket that is already nonblocking and close-on-exec.
+    ///
+    /// Supply an unconnected TCP socket from the destination's address family.
+    /// The connection attempt owns the socket until it succeeds, fails, or is cancelled.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`io::ErrorKind::InvalidInput`] if a required descriptor flag is
+    /// missing, or an I/O error if the connection cannot be established.
+    #[cfg(target_os = "linux")]
+    pub async fn connect_nonblocking_socket(socket: TcpStream, addr: SocketAddr) -> io::Result<Self> {
+        let flags = rustix::fs::fcntl_getfl(&socket)?;
+        if !flags.contains(rustix::fs::OFlags::NONBLOCK)
+            || !rio::fcntl_getfd(&socket)?.contains(rio::FdFlags::CLOEXEC)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "TCP socket must be nonblocking and close-on-exec",
+            ));
+        }
+
+        let address = match addr {
+            SocketAddr::V4(addr) => addr.as_any(),
+            SocketAddr::V6(addr) => addr.as_any(),
+        };
+        start_connect(&socket, &address)?;
+        let stream = Source::wait_for_connect(Async::new_nonblocking(socket)?).await?;
+        Self::check_connection(stream)
+    }
+
+    async fn finish_connect(socket: TcpStream) -> io::Result<Self> {
+        let stream = Async::new_nonblocking(socket)?;
 
         // The stream becomes writable when connected.
         stream.writable().await?;
+        Self::check_connection(stream)
+    }
 
-        // Check if there was an error while connecting.
+    fn check_connection(stream: Self) -> io::Result<Self> {
         match stream.get_ref().take_error()? {
             None => Ok(stream),
             Some(err) => Err(err),
@@ -1972,16 +2064,7 @@ fn connect(
     domain: rn::AddressFamily,
     protocol: Option<rn::Protocol>,
 ) -> io::Result<rustix::fd::OwnedFd> {
-    #[cfg(any(
-        target_os = "android",
-        target_os = "dragonfly",
-        target_os = "freebsd",
-        target_os = "fuchsia",
-        target_os = "illumos",
-        target_os = "linux",
-        target_os = "netbsd",
-        target_os = "openbsd"
-    ))]
+    #[cfg(target_os = "linux")]
     let socket = rn::socket_with(
         domain,
         rn::SocketType::STREAM,
@@ -1989,37 +2072,13 @@ fn connect(
         protocol,
     )?;
 
-    #[cfg(not(any(
-        target_os = "android",
-        target_os = "dragonfly",
-        target_os = "freebsd",
-        target_os = "fuchsia",
-        target_os = "illumos",
-        target_os = "linux",
-        target_os = "netbsd",
-        target_os = "openbsd"
-    )))]
+    // macOS cannot set close-on-exec or non-blocking mode at creation.
+    #[cfg(not(target_os = "linux"))]
     let socket = {
-        #[cfg(not(any(
-            target_os = "aix",
-            target_vendor = "apple",
-            target_os = "espidf",
-            target_os = "haiku",
-        )))]
-        let flags = rn::SocketFlags::CLOEXEC;
-        #[cfg(any(
-            target_os = "aix",
-            target_vendor = "apple",
-            target_os = "espidf",
-            target_os = "haiku",
-        ))]
-        let flags = rn::SocketFlags::empty();
-
         // Create the socket.
-        let socket = rn::socket_with(domain, rn::SocketType::STREAM, flags, protocol)?;
+        let socket = rn::socket_with(domain, rn::SocketType::STREAM, rn::SocketFlags::empty(), protocol)?;
 
-        // Set cloexec if necessary.
-        #[cfg(any(target_os = "aix", target_vendor = "apple"))]
+        // Set cloexec.
         rio::fcntl_setfd(&socket, rio::fcntl_getfd(&socket)? | rio::FdFlags::CLOEXEC)?;
 
         // Set non-blocking mode.
@@ -2028,24 +2087,24 @@ fn connect(
         socket
     };
 
-    // Set nosigpipe if necessary.
-    #[cfg(any(
-        target_vendor = "apple",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "dragonfly",
-    ))]
+    // Set nosigpipe on macOS.
+    #[cfg(target_os = "macos")]
     rn::sockopt::set_socket_nosigpipe(&socket, true)?;
 
-    #[allow(unreachable_patterns)]
-    match rn::connect(&socket, &addr) {
+    start_connect(&socket, &addr)?;
+    Ok(socket)
+}
+
+#[allow(unreachable_patterns)]
+fn start_connect(socket: impl rustix::fd::AsFd, addr: &rn::SocketAddrAny) -> io::Result<()> {
+    match rn::connect(socket, addr) {
         Ok(_) => {}
         #[cfg(unix)]
         Err(rio::Errno::INPROGRESS) => {}
         Err(rio::Errno::AGAIN) | Err(rio::Errno::WOULDBLOCK) => {}
         Err(err) => return Err(err.into()),
     }
-    Ok(socket)
+    Ok(())
 }
 
 #[inline]
@@ -2081,7 +2140,7 @@ fn convert_path_to_socket_address(path: &Path) -> io::Result<rn::SocketAddrUnix>
     // However, some users expect to be able to pass in paths to abstract sockets, which
     // triggers this error as it has a zero in it. Therefore, if a path starts with a zero,
     // make it an abstract socket.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(target_os = "linux")]
     let address = {
         use std::os::unix::ffi::OsStrExt;
 
@@ -2092,8 +2151,8 @@ fn convert_path_to_socket_address(path: &Path) -> io::Result<rn::SocketAddrUnix>
         }
     };
 
-    // Only Linux and Android support abstract sockets.
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    // Only Linux supports abstract sockets.
+    #[cfg(not(target_os = "linux"))]
     let address = rn::SocketAddrUnix::new(path)?;
 
     Ok(address)

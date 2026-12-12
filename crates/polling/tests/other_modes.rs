@@ -19,14 +19,7 @@ fn level_triggered() {
     if unsafe { poller.add_with_mode(&reader, Event::readable(reader_token), PollMode::Level) }
         .is_err()
     {
-        // Only panic if we're on a platform that should support level mode.
-        cfg_if::cfg_if! {
-            if #[cfg(any(target_os = "solaris", target_os = "illumos"))] {
-                return;
-            } else {
-                panic!("Level mode should be supported on this platform");
-            }
-        }
+        panic!("Level mode should be supported on this platform");
     }
 
     // Write some data to the writer.
@@ -110,15 +103,7 @@ fn edge_triggered() {
         // Only panic if we're on a platform that should support level mode.
         cfg_if::cfg_if! {
             if #[cfg(all(
-                any(
-                    target_os = "linux",
-                    target_os = "android",
-                    target_vendor = "apple",
-                    target_os = "freebsd",
-                    target_os = "netbsd",
-                    target_os = "openbsd",
-                    target_os = "dragonfly"
-                ),
+                any(target_os = "linux", target_os = "macos"),
                 not(polling_test_poll_backend)
             ))] {
                 panic!("Edge mode should be supported on this platform");
@@ -203,15 +188,7 @@ fn edge_oneshot_triggered() {
         // Only panic if we're on a platform that should support level mode.
         cfg_if::cfg_if! {
             if #[cfg(all(
-                any(
-                    target_os = "linux",
-                    target_os = "android",
-                    target_vendor = "apple",
-                    target_os = "freebsd",
-                    target_os = "netbsd",
-                    target_os = "openbsd",
-                    target_os = "dragonfly"
-                ),
+                any(target_os = "linux", target_os = "macos"),
                 not(polling_test_poll_backend)
             ))] {
                 panic!("Edge mode should be supported on this platform");

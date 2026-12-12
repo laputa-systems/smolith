@@ -59,6 +59,43 @@ fn tcp_connect() -> io::Result<()> {
     })
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn tcp_connect_with_prepared_socket() -> io::Result<()> {
+    use rustix::net::{self, AddressFamily, SocketFlags, SocketType, ipproto};
+
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+    let address = listener.local_addr()?;
+    let socket = |flags| {
+        net::socket_with(AddressFamily::INET, SocketType::STREAM, flags, Some(ipproto::TCP))
+            .map(TcpStream::from)
+    };
+    future::block_on(async {
+        for missing in [SocketFlags::CLOEXEC, SocketFlags::NONBLOCK] {
+            let error = Async::connect_nonblocking_socket(socket(missing)?, address)
+                .await
+                .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        }
+        let stream = Async::connect_nonblocking_socket(
+            socket(SocketFlags::CLOEXEC | SocketFlags::NONBLOCK)?,
+            address,
+        ).await?;
+        let (_, peer) = listener.accept()?;
+        assert_eq!(peer, stream.get_ref().local_addr()?);
+
+        let refusing = net::socket(AddressFamily::INET, SocketType::STREAM, Some(ipproto::TCP))?;
+        net::bind(&refusing, &std::net::SocketAddr::from(([127, 0, 0, 1], 0)))?;
+        let refusing = TcpListener::from(refusing);
+        let error = Async::connect_nonblocking_socket(
+            socket(SocketFlags::CLOEXEC | SocketFlags::NONBLOCK)?,
+            refusing.local_addr()?,
+        ).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
+        Ok(())
+    })
+}
+
 #[test]
 fn tcp_peek_read() -> io::Result<()> {
     future::block_on(async {
@@ -177,8 +214,7 @@ fn udp_connect() -> io::Result<()> {
     })
 }
 
-// This test is broken for now on OpenBSD: https://github.com/rust-lang/rust/issues/116523
-#[cfg(all(unix, not(target_os = "openbsd")))]
+#[cfg(unix)]
 #[test]
 fn uds_connect() -> io::Result<()> {
     future::block_on(async {
@@ -383,13 +419,10 @@ fn duplicate_socket_insert() -> io::Result<()> {
     })
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn abstract_socket() -> io::Result<()> {
     use std::ffi::OsStr;
-    #[cfg(target_os = "android")]
-    use std::os::android::net::SocketAddrExt;
-    #[cfg(target_os = "linux")]
     use std::os::linux::net::SocketAddrExt;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};

@@ -90,8 +90,8 @@ for package in h12tiny-server h12tiny-web serde serde_json tokio; do
     require_absent "$package" "$client_h2" "H2-only client"
 done
 require_present rustls "$client_h1_tls" "TLS H1 client"
-require_present rustls-graviola "$client_h1_tls" "TLS H1 client"
-require_present graviola "$client_h1_tls" "TLS H1 client"
+require_present laputa-rustls-graviola "$client_h1_tls" "TLS H1 client"
+require_present laputa-graviola "$client_h1_tls" "TLS H1 client"
 require_present laputa-async-net "$client_h1_tls" "TLS H1 client"
 require_present h12tiny-tls-system "$client_h1_tls" "TLS H1 client"
 require_present rustls-native-certs "$client_h1_tls" "TLS H1 client"
@@ -101,8 +101,8 @@ for package in async-io laputa-async-io async-net laputa-async-net futures-chann
     require_absent "$package" "$sync_client_plain" "plain sync client"
 done
 require_present rustls "$sync_client_tls" "TLS sync client"
-require_present rustls-graviola "$sync_client_tls" "TLS sync client"
-require_present graviola "$sync_client_tls" "TLS sync client"
+require_present laputa-rustls-graviola "$sync_client_tls" "TLS sync client"
+require_present laputa-graviola "$sync_client_tls" "TLS sync client"
 require_present h12tiny-tls-system "$sync_client_tls" "TLS sync client"
 require_present rustls-native-certs "$sync_client_tls" "TLS sync client"
 require_present rustls-webpki "$sync_client_tls" "TLS sync client"
@@ -111,8 +111,8 @@ for package in async-io laputa-async-io async-net laputa-async-net futures-chann
     require_absent "$package" "$sync_client_tls" "TLS sync client"
 done
 require_present rustls "$server_h1_tls" "TLS H1 server"
-require_absent rustls-graviola "$server_h1_tls" "TLS H1 server"
-require_absent graviola "$server_h1_tls" "TLS H1 server"
+require_absent laputa-rustls-graviola "$server_h1_tls" "TLS H1 server"
+require_absent laputa-graviola "$server_h1_tls" "TLS H1 server"
 require_absent h12tiny-tls-system "$server_h1_tls" "TLS H1 server"
 require_absent rustls-native-certs "$server_h1_tls" "TLS H1 server"
 require_absent webpki-roots "$server_h1_tls" "TLS H1 server"

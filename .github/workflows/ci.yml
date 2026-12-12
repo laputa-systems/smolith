@@ -31,6 +31,14 @@ jobs:
         with:
           toolchain: nightly-2026-09-15
           components: rust-src, clippy
+      - uses: laputa-systems/buildlib/setup@93bc21bee5531eab4793e7a66649767d8bdd4337 # v0.13.0
+        with:
+          tools: kache cpython
+          lock: .github/tools.lock.json
+      - id: repomod-kache
+        uses: laputa-systems/buildlib/kache-restore@2da717c9157b9312f88972fd944c1f1f2a59d6af # v0.10.0
+        with:
+          target: native
       - name: clippy
         run: make lint
       - name: test
@@ -45,6 +53,10 @@ jobs:
         run: tools/graph-gate.sh
       - name: advisory scan
         run: tools/advisory-scan.sh
+      - uses: laputa-systems/buildlib/kache-save@2da717c9157b9312f88972fd944c1f1f2a59d6af # v0.10.0
+        with:
+          key: ${{ steps.repomod-kache.outputs.key }}
+          cache-hit: ${{ steps.repomod-kache.outputs.cache-hit }}
 
   consumer-and-fixture:
     name: consumer and HTTP gates
@@ -78,20 +90,6 @@ jobs:
       - name: publish to staging and consume
         run: tools/stage.sh
 
-  macos:
-    name: macos test
-    runs-on: xcode-27
-    steps:
-      - name: checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: toolchain
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: nightly-2026-09-15
-          components: rust-src, clippy
-      - name: test
-        run: cargo test --workspace
-
   musl:
     name: musl check
     runs-on: ubuntu-26.04
@@ -110,10 +108,22 @@ jobs:
           toolchain: nightly-2026-09-15
           components: rust-src, clippy
           targets: x86_64-unknown-linux-musl
+      - uses: laputa-systems/buildlib/setup@93bc21bee5531eab4793e7a66649767d8bdd4337 # v0.13.0
+        with:
+          tools: kache
+          lock: .github/tools.lock.json
+      - id: repomod-kache
+        uses: laputa-systems/buildlib/kache-restore@2da717c9157b9312f88972fd944c1f1f2a59d6af # v0.10.0
+        with:
+          target: x86_64-unknown-linux-musl
       - name: musl libs and tests except laputa-smol
         run: cargo check --workspace --lib --tests --target x86_64-unknown-linux-musl --exclude laputa-smol
       - name: musl laputa-smol lib
         run: cargo check -p laputa-smol --lib --target x86_64-unknown-linux-musl
+      - uses: laputa-systems/buildlib/kache-save@2da717c9157b9312f88972fd944c1f1f2a59d6af # v0.10.0
+        with:
+          key: ${{ steps.repomod-kache.outputs.key }}
+          cache-hit: ${{ steps.repomod-kache.outputs.cache-hit }}
 
   no-default-features:
     name: no-default-features
@@ -126,6 +136,14 @@ jobs:
         with:
           toolchain: nightly-2026-09-15
           components: rust-src, clippy
+      - uses: laputa-systems/buildlib/setup@93bc21bee5531eab4793e7a66649767d8bdd4337 # v0.13.0
+        with:
+          tools: kache
+          lock: .github/tools.lock.json
+      - id: repomod-kache
+        uses: laputa-systems/buildlib/kache-restore@2da717c9157b9312f88972fd944c1f1f2a59d6af # v0.10.0
+        with:
+          target: native
       - name: isolated library checks
         run: |
           set -eu
@@ -152,6 +170,10 @@ jobs:
           check laputa-piper --no-default-features --features portable-atomic
           check laputa-async-channel --no-default-features
           check laputa-async-channel --no-default-features --features portable-atomic
+      - uses: laputa-systems/buildlib/kache-save@2da717c9157b9312f88972fd944c1f1f2a59d6af # v0.10.0
+        with:
+          key: ${{ steps.repomod-kache.outputs.key }}
+          cache-hit: ${{ steps.repomod-kache.outputs.cache-hit }}
 
   miri:
     name: miri

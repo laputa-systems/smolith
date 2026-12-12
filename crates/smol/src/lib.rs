@@ -45,15 +45,21 @@ doc_comment::doctest!("../README.md");
 #[doc(inline)]
 pub use {
     async_executor::{Executor, LocalExecutor, Task},
-    async_io::{block_on, Async, Timer},
+    async_io::{block_on, initialize_reactor_without_timerfd, Async, Timer},
     blocking::{unblock, Unblock},
     futures_lite::{future, io, pin, ready, stream},
+};
+
+#[cfg(target_os = "linux")]
+#[doc(inline)]
+pub use async_io::{
+    initialize_caller_driven_stream_reactor, initialize_stream_reactor,
+    initialize_stream_reactor_with_epoll,
 };
 
 #[doc(inline)]
 pub use {async_channel as channel, async_fs as fs, async_lock as lock, async_net as net};
 
-#[cfg(not(target_os = "espidf"))]
 #[doc(inline)]
 pub use async_process as process;
 

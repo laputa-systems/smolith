@@ -72,8 +72,8 @@ fn recv_invalid_server_stream_id() {
         .handshake()
         // Write GET /
         .write(&[
-            0, 0, 0x10, 1, 5, 0, 0, 0, 1, 0x82, 0x87, 0x41, 0x8B, 0x9D, 0x29, 0xAC, 0x4B, 0x8F,
-            0xA8, 0xE9, 0x19, 0x97, 0x21, 0xE9, 0x84,
+            0, 0, 0x10, 1, 5, 0, 0, 0, 1, 0x82, 0x41, 0x8B, 0x9D, 0x29, 0xAC, 0x4B, 0x8F,
+            0xA8, 0xE9, 0x19, 0x97, 0x21, 0xE9, 0x87, 0x84,
         ])
         .write(SETTINGS_ACK)
         // Read response
@@ -698,6 +698,45 @@ fn request_with_connection_headers() {
 }
 
 #[test]
+fn received_frame_bytes_count_the_final_header_fragment_and_exclude_data_padding() {
+    h2_support::run(async {
+        let (io, mut server) = mock::new();
+
+        let peer = async move {
+            server.assert_client_handshake().await;
+            server.recv_frame(
+                frames::headers(1)
+                    .request("GET", "https://example.test/")
+                    .eos(),
+            ).await;
+            server.send_bytes(&[
+                0, 0, 1, 1, 0, 0, 0, 0, 1, 0x88,
+                0, 0, 5, 9, 4, 0, 0, 0, 1, 0, 1, b'x', 1, b'y',
+                0, 0, 4, 0, 9, 0, 0, 0, 1, 2, b'z', 0, 0,
+            ]).await;
+        };
+
+        let client = async move {
+            let (mut client, connection) = client::handshake(io).await.expect("handshake");
+            let request = Request::builder().uri("https://example.test/").body(()).unwrap();
+            let receive = async move {
+                let (response, _) = client.send_request(request, true).expect("send request");
+                let response = response.await.expect("response headers");
+                assert_eq!(response.headers()["x"], "y");
+                let mut body = response.into_body();
+                assert_eq!(body.data().await.unwrap().unwrap(), b"z"[..]);
+                assert!(body.data().await.is_none());
+                let bytes = body.received_frame_bytes();
+                assert_eq!(bytes.header_block_ends, 14);
+                assert_eq!(bytes.data_headers_and_payloads, 10);
+            };
+            join(async move { connection.await.expect("connection") }, receive).await;
+        };
+        join(peer, client).await;
+    });
+}
+
+#[test]
 fn connection_close_notifies_response_future() {
     h2_support::run(async {
     h2_support::trace_init!();
@@ -729,7 +768,7 @@ fn connection_close_notifies_response_future() {
                 .0
                 .await;
             let err = res.expect_err("response");
-            assert_eq!(err.to_string(), "stream closed because of a broken pipe");
+            assert_eq!(err.get_io().expect("a connection EOF").kind(), io::ErrorKind::UnexpectedEof);
         };
         join(async move { conn.await.expect("conn") }, req).await;
     };
@@ -770,7 +809,7 @@ fn connection_close_notifies_client_poll_ready() {
                 .0
                 .await;
             let err = res.expect_err("response");
-            assert_eq!(err.to_string(), "stream closed because of a broken pipe");
+            assert_eq!(err.get_io().expect("a connection EOF").kind(), io::ErrorKind::UnexpectedEof);
         };
 
         let (connection, ()) = futures::future::join(conn, req).await;
@@ -779,10 +818,7 @@ fn connection_close_notifies_client_poll_ready() {
         let err = poll_fn(move |cx| client.poll_ready(cx))
             .await
             .expect_err("poll_ready");
-        assert_eq!(
-            err.to_string(),
-            "connection closed because of a broken pipe"
-        );
+        assert_eq!(err.get_io().expect("a connection EOF").kind(), io::ErrorKind::UnexpectedEof);
     };
 
     join(srv, client).await;
@@ -1523,6 +1559,7 @@ fn validate_multiple_content_length_headers() {
     h2_support::run(async {
     h2_support::trace_init!();
 
+    for allow in [false, true] {
     for method in &["GET", "HEAD"] {
         for (values, valid) in &[
             (["2", "2", "2"], true),
@@ -1555,7 +1592,9 @@ fn validate_multiple_content_length_headers() {
                 }
             };
             let h2 = async move {
-                let (mut client, conn) = client::handshake(io).await.unwrap();
+                let mut builder = client::Builder::new();
+                if allow { builder.allow_response_content_length_mismatch(); }
+                let (mut client, conn) = builder.handshake::<_, Bytes>(io).await.unwrap();
                 smol::spawn(async move { conn.await.expect("connection failed") }).detach();
                 let request = Request::builder()
                     .method(*method)
@@ -1578,6 +1617,77 @@ fn validate_multiple_content_length_headers() {
             join(srv, h2).await;
         }
     }
+    }
+    });
+}
+
+#[test]
+fn response_content_length_mismatch_compatibility() {
+    h2_support::run(async {
+        for allow in [false, true] {
+            for payload in ["1234567890123456789012345678901", "123456789012345678901234567890123"] {
+                let (io, mut srv) = mock::new();
+                let server = async move {
+                    let settings = srv.assert_client_handshake().await;
+                    assert_default_settings!(settings);
+                    srv.recv_frame(frames::headers(1).request("GET", "https://example.com/").eos()).await;
+                    srv.send_frame(frames::headers(1).response(200).field("content-length", 32)).await;
+                    srv.send_frame(frames::data(1, payload).eos()).await;
+                    if !allow {
+                        srv.recv_frame(frames::reset(1).protocol_error()).await;
+                    }
+                };
+                let client = async move {
+                    let mut builder = client::Builder::new();
+                    if allow { builder.allow_response_content_length_mismatch(); }
+                    let (mut client, connection) = builder.handshake::<_, Bytes>(io).await.unwrap();
+                    let connection_task = smol::spawn(connection);
+                    let request = Request::builder().uri("https://example.com/").body(()).unwrap();
+                    let (response, _) = client.send_request(request, true).unwrap();
+                    let mut body = response.await.unwrap().into_body();
+                    if allow {
+                        assert_eq!(body.data().await.unwrap().unwrap(), payload);
+                        assert!(body.data().await.is_none());
+                    } else {
+                        assert_eq!(body.data().await.unwrap().unwrap_err().reason(), Some(Reason::PROTOCOL_ERROR));
+                    }
+                    drop(body);
+                    drop(client);
+                    connection_task.await.unwrap();
+                };
+                join(server, client).await;
+            }
+        }
+    });
+}
+
+#[test]
+fn response_content_length_compatibility_preserves_bodyless_rules() {
+    h2_support::run(async {
+        for (method, status) in [("HEAD", 200), ("GET", 204), ("GET", 304)] {
+            let (io, mut srv) = mock::new();
+            let server = async move {
+                srv.assert_client_handshake().await;
+                srv.recv_frame(frames::headers(1).request(method, "https://example.com/").eos()).await;
+                srv.send_frame(frames::headers(1).response(status).field("content-length", 2)).await;
+                srv.send_frame(frames::data(1, "x").eos()).await;
+                srv.recv_frame(frames::reset(1).protocol_error()).await;
+            };
+            let client = async move {
+                let (mut client, connection) = client::Builder::new()
+                    .allow_response_content_length_mismatch()
+                    .handshake::<_, Bytes>(io).await.unwrap();
+                let connection_task = smol::spawn(connection);
+                let request = Request::builder().method(method).uri("https://example.com/").body(()).unwrap();
+                let (response, _) = client.send_request(request, true).unwrap();
+                let mut body = response.await.unwrap().into_body();
+                assert_eq!(body.data().await.unwrap().unwrap_err().reason(), Some(Reason::PROTOCOL_ERROR));
+                drop(body);
+                drop(client);
+                connection_task.await.unwrap();
+            };
+            join(server, client).await;
+        }
     });
 }
 
@@ -2377,5 +2487,46 @@ fn frame_on_pending_open_stream_is_conn_error() {
 
         join(srv, client).await;
     }
+    });
+}
+
+#[test]
+fn request_priority_is_written_in_the_headers_payload() {
+    h2_support::run(async {
+    h2_support::trace_init!();
+    let (io, mut srv) = mock::new();
+
+    let srv = async move {
+        let settings = srv.assert_client_handshake().await;
+        assert_default_settings!(settings);
+        srv.recv_frame(
+            frames::headers(1)
+                .request("GET", "https://http2.akamai.com/")
+                .priority(StreamId::ZERO, 0x92, true)
+                .eos(),
+        )
+        .await;
+        srv.send_frame(frames::headers(1).response(200).eos()).await;
+    };
+
+    let h2 = async move {
+        let (mut client, h2) = client::handshake(io).await.unwrap();
+        smol::spawn(async move {
+            let request = Request::builder()
+                .uri("https://http2.akamai.com/")
+                .extension(h2::ext::Priority::new(h2::StreamId::ZERO, 0x92, true))
+                .body(())
+                .unwrap();
+            let _res = client
+                .send_request(request, true)
+                .unwrap()
+                .0
+                .await
+                .expect("request");
+        })
+        .detach();
+        h2.await.expect("h2");
+    };
+    join(srv, h2).await;
     });
 }

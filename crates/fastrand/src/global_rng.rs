@@ -197,7 +197,7 @@ pub fn choose_multiple<I: IntoIterator>(source: I, amount: usize) -> Vec<I::Item
 }
 
 #[cfg(not(all(
-    any(target_arch = "wasm32", target_arch = "wasm64"),
+    target_arch = "wasm32",
     target_os = "unknown"
 )))]
 fn random_seed() -> Option<u64> {
@@ -213,7 +213,7 @@ fn random_seed() -> Option<u64> {
 }
 
 #[cfg(all(
-    any(target_arch = "wasm32", target_arch = "wasm64"),
+    target_arch = "wasm32",
     target_os = "unknown",
     feature = "js"
 ))]
@@ -225,7 +225,7 @@ fn random_seed() -> Option<u64> {
 }
 
 #[cfg(all(
-    any(target_arch = "wasm32", target_arch = "wasm64"),
+    target_arch = "wasm32",
     target_os = "unknown",
     not(feature = "js")
 ))]

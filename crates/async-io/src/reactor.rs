@@ -9,6 +9,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::task::{ready, Context, Poll, Waker};
+use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
 use concurrent_queue::ConcurrentQueue;
@@ -17,13 +18,7 @@ use slab::Slab;
 
 // Choose the proper implementation of `Registration` based on the target platform.
 cfg_if::cfg_if! {
-    if #[cfg(any(
-        target_vendor = "apple",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd",
-        target_os = "dragonfly",
-    ))] {
+    if #[cfg(target_os = "macos")] {
         mod kqueue;
         pub use kqueue::Registration;
     } else if #[cfg(unix)] {
@@ -34,16 +29,22 @@ cfg_if::cfg_if! {
     }
 }
 
-#[cfg(not(target_os = "espidf"))]
-const TIMER_QUEUE_SIZE: usize = 1000;
+#[cfg(all(target_os = "linux", not(polling_test_poll_backend)))]
+use unix::StreamInterest;
 
-/// ESP-IDF - being an embedded OS - does not need so many timers
-/// and this saves ~ 20K RAM which is a lot for an MCU with RAM < 400K
-#[cfg(target_os = "espidf")]
-const TIMER_QUEUE_SIZE: usize = 100;
+#[derive(Clone, Copy)]
+enum Readiness {
+    Oneshot,
+    #[cfg(all(target_os = "linux", not(polling_test_poll_backend)))]
+    LevelStreams,
+}
+
+const TIMER_QUEUE_SIZE: usize = 1000;
 
 const READ: usize = 0;
 const WRITE: usize = 1;
+
+static REACTOR: OnceLock<Reactor> = OnceLock::new();
 
 /// The reactor.
 ///
@@ -53,6 +54,8 @@ pub(crate) struct Reactor {
     ///
     /// This is where I/O is polled, producing I/O events.
     pub(crate) poller: Poller,
+    readiness: Readiness,
+    driving_thread: Option<ThreadId>,
 
     /// Ticker bumped before polling.
     ///
@@ -86,19 +89,80 @@ pub(crate) struct Reactor {
 impl Reactor {
     /// Returns a reference to the reactor.
     pub(crate) fn get() -> &'static Reactor {
-        static REACTOR: OnceLock<Reactor> = OnceLock::new();
-
         REACTOR.get_or_init(|| {
             crate::driver::init();
-            Reactor {
-                poller: Poller::new().expect("cannot initialize I/O event notification"),
-                ticker: AtomicUsize::new(0),
-                sources: Mutex::new(Slab::new()),
-                events: Mutex::new(Events::new()),
-                timers: Mutex::new(Timers::new()),
-                timer_ops: ConcurrentQueue::bounded(TIMER_QUEUE_SIZE),
-            }
+            Self::new(
+                Poller::new().expect("cannot initialize I/O event notification"),
+                Readiness::Oneshot,
+                None,
+            )
         })
+    }
+
+    pub(crate) fn initialize_without_timerfd() -> io::Result<()> {
+        Self::initialize(Readiness::Oneshot, None, Poller::new_without_timerfd)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn initialize_stream_reactor(
+        driving_thread: Option<ThreadId>,
+        create_poller: impl FnOnce() -> io::Result<Poller>,
+    ) -> io::Result<()> {
+        #[cfg(not(polling_test_poll_backend))]
+        {
+            Self::initialize(Readiness::LevelStreams, driving_thread, create_poller)
+        }
+        #[cfg(polling_test_poll_backend)]
+        {
+            let _ = driving_thread;
+            drop(create_poller);
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+
+    fn initialize(
+        readiness: Readiness,
+        driving_thread: Option<ThreadId>,
+        create_poller: impl FnOnce() -> io::Result<Poller>,
+    ) -> io::Result<()> {
+        if REACTOR.get().is_some() {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        let poller = create_poller()?;
+        REACTOR
+            .set(Self::new(poller, readiness, driving_thread))
+            .map_err(|_| io::ErrorKind::AlreadyExists)?;
+        if driving_thread.is_none() {
+            crate::driver::init();
+        }
+        Ok(())
+    }
+
+    fn new(poller: Poller, readiness: Readiness, driving_thread: Option<ThreadId>) -> Self {
+        Self {
+            poller,
+            readiness,
+            driving_thread,
+            ticker: AtomicUsize::new(0),
+            sources: Mutex::new(Slab::new()),
+            events: Mutex::new(Events::new()),
+            timers: Mutex::new(Timers::new()),
+            timer_ops: ConcurrentQueue::bounded(TIMER_QUEUE_SIZE),
+        }
+    }
+
+    pub(crate) fn has_background_driver(&self) -> bool {
+        self.driving_thread.is_none()
+    }
+
+    pub(crate) fn background_driver_selected() -> bool {
+        REACTOR.get().is_some_and(Self::has_background_driver)
+    }
+
+    pub(crate) fn assert_driver_thread() {
+        if let Some(owner) = REACTOR.get().and_then(|reactor| reactor.driving_thread) {
+            assert_eq!(thread::current().id(), owner, "block_on must run on the reactor owner");
+        }
     }
 
     /// Returns the current ticker.
@@ -121,11 +185,12 @@ impl Reactor {
             source
         };
 
-        // Register the file descriptor.
-        if let Err(err) = source.registration.add(&self.poller, source.key) {
-            let mut sources = self.sources.lock().unwrap();
-            sources.remove(source.key);
-            return Err(err);
+        if matches!(self.readiness, Readiness::Oneshot) {
+            if let Err(err) = source.registration.add(&self.poller, source.key) {
+                let mut sources = self.sources.lock().unwrap();
+                sources.remove(source.key);
+                return Err(err);
+            }
         }
 
         Ok(source)
@@ -135,7 +200,15 @@ impl Reactor {
     pub(crate) fn remove_io(&self, source: &Source) -> io::Result<()> {
         let mut sources = self.sources.lock().unwrap();
         sources.remove(source.key);
-        source.registration.delete(&self.poller)
+        match self.readiness {
+            Readiness::Oneshot => source.registration.delete(&self.poller),
+            #[cfg(all(target_os = "linux", not(polling_test_poll_backend)))]
+            Readiness::LevelStreams => source.registration.set_stream_interest(
+                &self.poller,
+                &mut source.state.lock().unwrap().stream_interest,
+                Event::none(source.key),
+            ),
+        }
     }
 
     /// Registers a timer in the reactor.
@@ -306,6 +379,7 @@ impl ReactorLock<'_> {
             Ok(_) => {
                 // Iterate over sources in the event list.
                 let sources = self.reactor.sources.lock().unwrap();
+                let mut registration_error = None;
 
                 for ev in self.events.iter() {
                     // Check if there is a source in the table with this key.
@@ -315,30 +389,30 @@ impl ReactorLock<'_> {
                         // Collect wakers if any event was emitted.
                         for &(dir, emitted) in &[(WRITE, ev.writable), (READ, ev.readable)] {
                             if emitted {
-                                state[dir].tick = tick;
-                                state[dir].drain_into(&mut wakers);
+                                state.directions[dir].tick = tick;
+                                state.directions[dir].drain_into(&mut wakers);
                             }
                         }
 
                         // Re-register if there are still writers or readers. This can happen if
                         // e.g. we were previously interested in both readability and writability,
                         // but only one of them was emitted.
-                        if !state[READ].is_empty() || !state[WRITE].is_empty() {
-                            // Create the event that we are interested in.
-                            let event = {
-                                let mut event = Event::none(source.key);
-                                event.readable = !state[READ].is_empty();
-                                event.writable = !state[WRITE].is_empty();
-                                event
-                            };
-
-                            // Register interest in this event.
-                            source.registration.modify(&self.reactor.poller, event)?;
+                        let event = state.event(source.key);
+                        if event.readable
+                            || event.writable
+                            || !matches!(self.reactor.readiness, Readiness::Oneshot)
+                        {
+                            if let Err(error) = source.update_interest(self.reactor, &mut state, event) {
+                                registration_error.get_or_insert(error);
+                                for direction in &mut state.directions {
+                                    direction.drain_into(&mut wakers);
+                                }
+                            }
                         }
                     }
                 }
 
-                Ok(())
+                registration_error.map_or(Ok(()), Err)
             }
 
             // The syscall was interrupted.
@@ -418,7 +492,26 @@ pub(crate) struct Source {
     key: usize,
 
     /// Inner state with registered wakers.
-    state: Mutex<[Direction; 2]>,
+    state: Mutex<SourceState>,
+}
+
+#[derive(Debug, Default)]
+struct SourceState {
+    directions: [Direction; 2],
+    #[cfg(target_os = "linux")]
+    connect_in_progress: bool,
+    #[cfg(all(target_os = "linux", not(polling_test_poll_backend)))]
+    stream_interest: Option<StreamInterest>,
+}
+
+impl SourceState {
+    fn event(&self, key: usize) -> Event {
+        let writable = !self.directions[WRITE].is_empty();
+        let readable = !self.directions[READ].is_empty();
+        #[cfg(target_os = "linux")]
+        let readable = readable || (writable && self.connect_in_progress);
+        Event::new(key, readable, writable)
+    }
 }
 
 /// A read or write direction.
@@ -459,6 +552,35 @@ impl Direction {
 }
 
 impl Source {
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn wait_for_connect(
+        stream: crate::Async<std::net::TcpStream>,
+    ) -> io::Result<crate::Async<std::net::TcpStream>> {
+        stream.source.state.lock().unwrap().connect_in_progress = true;
+        stream.writable().await?;
+        stream.source.state.lock().unwrap().connect_in_progress = false;
+        Ok(stream)
+    }
+
+    fn update_interest(
+        &self,
+        reactor: &Reactor,
+        state: &mut SourceState,
+        event: Event,
+    ) -> io::Result<()> {
+        #[cfg(not(all(target_os = "linux", not(polling_test_poll_backend))))]
+        let _ = state;
+        match reactor.readiness {
+            Readiness::Oneshot => self.registration.modify(&reactor.poller, event),
+            #[cfg(all(target_os = "linux", not(polling_test_poll_backend)))]
+            Readiness::LevelStreams => self.registration.set_stream_interest(
+                &reactor.poller,
+                &mut state.stream_interest,
+                event,
+            ),
+        }
+    }
+
     /// Polls the I/O source for readability.
     pub(crate) fn poll_readable(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         self.poll_ready(READ, cx)
@@ -475,42 +597,36 @@ impl Source {
     fn poll_ready(&self, dir: usize, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let incoming = cx.waker().clone();
         let mut displaced = None;
+        let mut registration_failed = None;
         let result = {
             let mut state = self.state.lock().unwrap();
 
             // Check if the reactor has delivered an event.
-            if let Some((a, b)) = state[dir].ticks {
-                if state[dir].tick != a && state[dir].tick != b {
-                    state[dir].ticks = None;
+            if let Some((a, b)) = state.directions[dir].ticks {
+                if state.directions[dir].tick != a && state.directions[dir].tick != b {
+                    state.directions[dir].ticks = None;
                     return Poll::Ready(Ok(()));
                 }
             }
 
-            let was_empty = state[dir].is_empty();
+            let was_empty = state.directions[dir].is_empty();
 
             // Register the current task's waker.
-            if let Some(w) = state[dir].waker.take() {
+            if let Some(w) = state.directions[dir].waker.take() {
                 if w.will_wake(&incoming) {
-                    state[dir].waker = Some(w);
+                    state.directions[dir].waker = Some(w);
                     return Poll::Pending;
                 }
                 displaced = Some(w);
             }
-            state[dir].waker = Some(incoming);
-            state[dir].ticks = Some((state[dir].tick, state[dir].tick));
+            state.directions[dir].waker = Some(incoming);
+            state.directions[dir].ticks = Some((state.directions[dir].tick, state.directions[dir].tick));
 
             // Update interest in this I/O handle.
             if was_empty {
-                // Create the event that we are interested in.
-                let event = {
-                    let mut event = Event::none(self.key);
-                    event.readable = !state[READ].is_empty();
-                    event.writable = !state[WRITE].is_empty();
-                    event
-                };
-
-                // Register interest in it.
-                if let Err(err) = self.registration.modify(&Reactor::get().poller, event) {
+                let event = state.event(self.key);
+                if let Err(err) = self.update_interest(Reactor::get(), &mut state, event) {
+                    registration_failed = state.directions[dir].waker.take();
                     Poll::Ready(Err(err))
                 } else {
                     Poll::Pending
@@ -523,6 +639,7 @@ impl Source {
         if let Some(w) = displaced {
             panic::catch_unwind(|| w.wake()).ok();
         }
+        drop(registration_failed);
         result
     }
 
@@ -670,42 +787,30 @@ impl<H: Borrow<crate::Async<T>> + Clone, T> Future for Ready<H, T> {
 
             // Check if the reactor has delivered an event.
             if let Some((a, b)) = *ticks {
-                if state[*dir].tick != a && state[*dir].tick != b {
+                if state.directions[*dir].tick != a && state.directions[*dir].tick != b {
                     return Poll::Ready(Ok(()));
                 }
             }
 
-            let was_empty = state[*dir].is_empty();
+            let was_empty = state.directions[*dir].is_empty();
 
             // Register the current task's waker.
             let i = match *index {
                 Some(i) => i,
                 None => {
-                    let i = state[*dir].wakers.insert(None);
+                    let i = state.directions[*dir].wakers.insert(None);
                     *index = Some(i);
-                    *ticks = Some((state[*dir].tick, state[*dir].tick));
+                    *ticks = Some((state.directions[*dir].tick, state.directions[*dir].tick));
                     i
                 }
             };
-            let retired = state[*dir].wakers[i].replace(incoming);
+            let retired = state.directions[*dir].wakers[i].replace(incoming);
 
             // Update interest in this I/O handle.
             let result = if was_empty {
-                // Create the event that we are interested in.
-                let event = {
-                    let mut event = Event::none(handle.borrow().source.key);
-                    event.readable = !state[READ].is_empty();
-                    event.writable = !state[WRITE].is_empty();
-                    event
-                };
-
-                // Indicate that we are interested in this event.
-                if let Err(err) = handle
-                    .borrow()
-                    .source
-                    .registration
-                    .modify(&Reactor::get().poller, event)
-                {
+                let source = &handle.borrow().source;
+                let event = state.event(source.key);
+                if let Err(err) = source.update_interest(Reactor::get(), &mut state, event) {
                     Poll::Ready(Err(err))
                 } else {
                     Poll::Pending
@@ -725,7 +830,7 @@ impl<H: Borrow<crate::Async<T>>, T> Drop for Ready<H, T> {
         // Remove our waker when dropped.
         let retired = if let Some(key) = self.index {
             let mut state = self.handle.borrow().source.state.lock().unwrap();
-            let wakers = &mut state[self.dir].wakers;
+            let wakers = &mut state.directions[self.dir].wakers;
             if wakers.contains(key) {
                 Some(wakers.remove(key))
             } else {

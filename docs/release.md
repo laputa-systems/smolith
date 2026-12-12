@@ -4,6 +4,8 @@ Runtime crates share the version in [Cargo.toml](../Cargo.toml). HTTP crates sha
 
 ## Publication
 
+Before `make publish` or `make publish-mycrates`, dispatch the [macOS test](../.github/workflows/macos.yml) for a branch or tag at the source commit being released. Wait for it to pass and verify the run's commit matches that source commit. For a new release, use the clean commit before the version bump; for a resumed release, use the release commit. A release workflow can call the same workflow with `workflow_call`.
+
 `make publish-plan` prints every publishable package, its family, its current version, and the version a local minor bump would choose. It does not query a registry or edit the tree. Protocol versions stay put.
 
 `make publish-dry-run` queries crates.io, plans the runtime and HTTP minors from the greater of the local and published versions, and checks that plan in a temporary clone. It does not upload, commit, or tag.

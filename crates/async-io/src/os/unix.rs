@@ -14,9 +14,8 @@ use std::os::unix::io::BorrowedFd;
 /// will use the `poll()` system call instead. Since there are no file descriptors intrinsically
 /// associated with `poll()`, this function will return `None`.
 ///
-/// There is presently no way to stop the "`async-io`" thread from being launched, so the reactor
-/// will still be continuously polled on that thread. This fact should be kept in mind by anyone
-/// looking to integrate `async-io` into another runtime using this function.
+/// The default reactor is continuously polled by the "`async-io`" thread. On Linux the
+/// caller-driven stream reactor is polled by its owner during `block_on`.
 ///
 /// It is possible to use this function to call raw system calls on the underlying event source.
 /// This is generally not recommended, since registered event sources may conflict with `async-io`'s
@@ -43,17 +42,7 @@ use std::os::unix::io::BorrowedFd;
 pub fn reactor_fd() -> Option<BorrowedFd<'static>> {
     cfg_if::cfg_if! {
         if #[cfg(all(
-            any(
-                target_os = "linux",
-                target_os = "android",
-                target_os = "illumos",
-                target_os = "solaris",
-                target_vendor = "apple",
-                target_os = "freebsd",
-                target_os = "netbsd",
-                target_os = "openbsd",
-                target_os = "dragonfly",
-            ),
+            any(target_os = "linux", target_os = "macos"),
             not(polling_test_poll_backend),
         ))] {
             use std::os::unix::io::AsFd;

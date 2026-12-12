@@ -34,11 +34,7 @@ fn unmask_fallback(buf: &mut [u8], mask: [u8; 4]) {
   unmask_easy(prefix, mask);
   let head = prefix.len() & 3;
   let mask_u32 = if head > 0 {
-    if cfg!(target_endian = "big") {
-      mask_u32.rotate_left(8 * head as u32)
-    } else {
-      mask_u32.rotate_right(8 * head as u32)
-    }
+    mask_u32.rotate_right(8 * head as u32)
   } else {
     mask_u32
   };

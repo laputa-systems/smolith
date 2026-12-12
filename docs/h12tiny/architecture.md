@@ -9,6 +9,7 @@ The futures-I/O protocol crates own HTTP framing and protocol state.
 | --- | --- | --- |
 | `h12tiny-core` | Futures-I/O/Hyper adapters and runtime-neutral executor/timer adapters | No connector, pool, listener, TLS, or application policy |
 | `h12tiny-client` | Async DNS/TCP, TLS/ALPN, request normalization, H1/H2 handshakes, and per-origin pool | No server or routing code |
+| `h12tiny-client-hickory` | Opt-in Hickory DNS `Resolver` on the `async-io` reactor; unpublished: its `laputa-hickory-*` packages are on the Stuff registry `mycrates` only, and `make publish` uploads to crates.io first | No connector, pool, or system resolver configuration |
 | `h12tiny-client-normalize` | Direct-origin URI, Host, and HTTP/1 target normalization | No transport or protocol framing |
 | `h12tiny-client-sync` | Blocking direct-origin HTTP/1.1 serialization and response framing | No futures, runtime, H2, pool, proxy, or upgrade |
 | `h12tiny-tls-system` | Operating-system TLS trust and refresh for both clients | No HTTP framing, pooling, or application policy |
@@ -26,6 +27,11 @@ their default verifier and never depend on each other's TLS code.
 
 ## Protocol and runtime ownership
 
+Hyper 1.0 centers its API on per-protocol connections and separates higher-level
+client and server policy into utilities. Applications supply executor, timer,
+and transport adapters. h12tiny provides the higher-level client and server
+facades for this workspace.
+
 The async client and server use `laputa-hyper-futures-lite` for HTTP framing.
 `laputa-h2-futures-lite` implements parsing, HPACK, flow control, streams,
 SETTINGS, GOAWAY, and request dispatch. h12tiny supplies direct-origin
@@ -33,11 +39,21 @@ connection policy, normalization, pooling, runtime adaptation, lifecycle, and
 server protocol selection.
 
 The repository includes the Laputa Hyper, H2, and fastwebsockets crates under
-[`crates/`](../crates/). h12tiny and Hyper use local path dependencies for
+[`crates/`](../../crates/). h12tiny and Hyper use local path dependencies for
 those packages. Packaging removes the local paths and retains the declared
 version requirements. Publish any missing runtime and fork dependencies before
 their dependents. See [verification](verification.md). The fork packages keep
 their own manifests and verification commands.
+
+Hyper's HTTP/1 client also takes a per-request wire profile from request
+extensions. `hyper::ext::Http1RequestHead` writes the request line and headers
+byte for byte and frames the body as it declares. `hyper::ext::frame_response`
+replaces Hyper's response parser and body decoders with a caller's
+`ResponseFraming`, which receives every transport read in order, including end
+of stream and read errors before the first response byte, and decides whether
+the connection may carry another request. A request without these extensions is
+framed by Hyper as before. Manganese builds Chromium's HTTP/1.1 wire behavior on
+them; `tests/h1_wire_profile.rs` in the Hyper fork covers both.
 
 Production async code uses Hyper's executor boundary and the core timer
 adapter; it has no Tokio runtime dependency. The blocking client is independent
@@ -48,7 +64,7 @@ of the async stack and uses `std::net` plus optional synchronous Rustls.
 The normal dependency graph must stay free of transport stacks and general
 framework dependencies such as Tokio, native TLS, Hyper-util, Reqwest, Tower,
 Axum, and URL-processing stacks. The full forbidden package set is enforced on
-the enabled normal graph by [the dependency check](../scripts/check-normal-dependencies.sh);
+the enabled normal graph by [the dependency check](../../scripts/check-normal-dependencies.sh);
 Cargo.lock also contains optional and development packages and is not that
 check.
 

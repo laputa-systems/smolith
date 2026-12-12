@@ -2672,7 +2672,8 @@ mod conn {
             .await
             .expect("http handshake");
 
-        conn.await.expect_err("conn should time out");
+        let error = conn.await.expect_err("conn should time out");
+        assert_eq!(error.source().unwrap().to_string(), "keep-alive timed out");
         });
     }
 

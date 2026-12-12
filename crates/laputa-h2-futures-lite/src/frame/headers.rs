@@ -246,6 +246,12 @@ impl Headers {
         self.flags.set_end_stream()
     }
 
+    /// Sends a priority in the frame's payload.
+    pub fn set_priority(&mut self, dependency: StreamDependency) {
+        self.stream_dep = Some(dependency);
+        self.flags.set_priority();
+    }
+
     pub fn is_over_size(&self) -> bool {
         self.header_block.is_over_size
     }
@@ -286,10 +292,13 @@ impl Headers {
 
         // Get the HEADERS frame head
         let head = self.head();
+        let priority = self.stream_dep;
 
-        self.header_block
-            .into_encoding(encoder)
-            .encode(&head, dst, Some(encoder), |_| {})
+        self.header_block.into_encoding(encoder).encode(&head, dst, Some(encoder), |dst| {
+            if let Some(dependency) = priority {
+                dependency.encode(dst);
+            }
+        })
     }
 
     fn head(&self) -> Head {
@@ -301,6 +310,66 @@ impl<T> From<Headers> for Frame<T> {
     fn from(src: Headers) -> Self {
         Frame::Headers(src)
     }
+}
+
+/// Decodes a HEADERS frame payload into its fields in wire order.
+///
+/// Re-exported as [`crate::decode_headers`].
+///
+/// `flags` is the frame's flags octet, which says whether the payload opens
+/// with a five-octet priority prefix and whether it ends with padding.
+/// Pseudo-header names keep their leading colon. The block is decoded against
+/// a fresh HPACK decoder, so this reads a connection's first HEADERS frame; a
+/// later block may reference dynamic table entries an earlier one inserted.
+///
+/// # Errors
+///
+/// Returns the frame error for a malformed padding or priority prefix and the
+/// HPACK decoder's error for a block that is not a valid header list.
+pub fn decode_headers(payload: &[u8], flags: u8) -> Result<Vec<(String, String)>, Error> {
+    let flags = HeadersFlag::load(flags);
+    let mut block = payload;
+
+    if flags.is_padded() {
+        let Some((&pad, rest)) = block.split_first() else {
+            return Err(Error::MalformedMessage);
+        };
+        let pad = usize::from(pad);
+        if pad > rest.len() {
+            return Err(Error::TooMuchPadding);
+        }
+        block = &rest[..rest.len() - pad];
+    }
+
+    if flags.is_priority() {
+        if block.len() < 5 {
+            return Err(Error::MalformedMessage);
+        }
+        block = &block[5..];
+    }
+
+    let mut block = BytesMut::from(block);
+    let mut cursor = Cursor::new(&mut block);
+    let mut decoder = hpack::Decoder::new(4096);
+    let mut fields = Vec::new();
+
+    decoder.decode(&mut cursor, |header| {
+        use crate::hpack::Header::*;
+
+        let (name, value) = match header {
+            Field { name, value } => (name.to_string(), String::from_utf8_lossy(value.as_bytes()).into_owned()),
+            Method(method) => (":method".to_owned(), method.to_string()),
+            Scheme(scheme) => (":scheme".to_owned(), scheme.to_string()),
+            Authority(authority) => (":authority".to_owned(), authority.to_string()),
+            Path(path) => (":path".to_owned(), path.to_string()),
+            Protocol(protocol) => (":protocol".to_owned(), protocol.as_str().to_owned()),
+            Status(status) => (":status".to_owned(), status.as_str().to_owned()),
+        };
+        fields.push((name, value));
+        ControlFlow::Continue(())
+    })?;
+
+    Ok(fields)
 }
 
 impl fmt::Debug for Headers {
@@ -718,12 +787,12 @@ impl Iterator for Iter {
                 return Some(Method(method));
             }
 
-            if let Some(scheme) = pseudo.scheme.take() {
-                return Some(Scheme(scheme));
-            }
-
             if let Some(authority) = pseudo.authority.take() {
                 return Some(Authority(authority));
+            }
+
+            if let Some(scheme) = pseudo.scheme.take() {
+                return Some(Scheme(scheme));
             }
 
             if let Some(path) = pseudo.path.take() {
@@ -780,6 +849,10 @@ impl HeadersFlag {
 
     pub fn is_priority(&self) -> bool {
         self.0 & PRIORITY == PRIORITY
+    }
+
+    pub fn set_priority(&mut self) {
+        self.0 |= PRIORITY;
     }
 }
 
@@ -1096,8 +1169,8 @@ mod test {
         // // Next is not indexed
         assert_eq!(&[15, 47, 0x80 | 3], &dst[12..15]);
         assert_eq!("zomg", huff_decode(&dst[15..18]));
-        assert_eq!(&[15, 47, 0x80 | 3], &dst[18..21]);
-        assert_eq!("sup", huff_decode(&dst[21..]));
+        assert_eq!(&[15, 47, 3], &dst[18..21]);
+        assert_eq!(&dst[21..], b"sup");
     }
 
     fn huff_decode(src: &[u8]) -> BytesMut {
@@ -1298,6 +1371,69 @@ mod test {
         assert!(
             headers.is_over_size(),
             "is_over_size should be true when HeaderMap capacity is exceeded"
+        );
+    }
+
+    #[test]
+    fn request_pseudo_headers_are_encoded_in_chromium_order() {
+        let mut encoder = Encoder::default();
+        let mut dst = BytesMut::new();
+
+        let headers = Headers::new(
+            StreamId::from(1),
+            Pseudo::request(Method::GET, Uri::from_static("https://example.com/witness"), None),
+            HeaderMap::from_iter(vec![
+                (HeaderName::from_static("user-agent"), HeaderValue::from_static("manganese-assembly-witness/1")),
+                (HeaderName::from_static("accept"), HeaderValue::from_static("*/*")),
+            ]),
+        );
+
+        assert!(headers.encode(&mut encoder, &mut (&mut dst).limit(frame::HEADER_LEN + 1024)).is_none());
+
+        let fields = decode_headers(&dst[frame::HEADER_LEN..], dst[4]).expect("the encoded block decodes");
+        let decoded: Vec<(&str, &str)> = fields.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect();
+        assert_eq!(
+            decoded,
+            [
+                (":method", "GET"),
+                (":authority", "example.com"),
+                (":scheme", "https"),
+                (":path", "/witness"),
+                ("user-agent", "manganese-assembly-witness/1"),
+                ("accept", "*/*"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_headers_round_trip_preserves_field_order_through_a_priority_prefix() {
+        let mut encoder = Encoder::default();
+        let mut dst = BytesMut::new();
+
+        let mut headers = Headers::new(
+            StreamId::from(1),
+            Pseudo::request(Method::POST, Uri::from_static("https://example.com/a/b?c=d"), None),
+            HeaderMap::from_iter(vec![
+                (HeaderName::from_static("x-first"), HeaderValue::from_static("one")),
+                (HeaderName::from_static("x-second"), HeaderValue::from_static("two")),
+            ]),
+        );
+        headers.set_priority(StreamDependency::new(StreamId::ZERO, 146, true));
+
+        assert!(headers.encode(&mut encoder, &mut (&mut dst).limit(frame::HEADER_LEN + 1024)).is_none());
+        assert_eq!(dst[4] & PRIORITY, PRIORITY, "the frame carries a priority prefix");
+
+        let fields = decode_headers(&dst[frame::HEADER_LEN..], dst[4]).expect("the encoded block decodes");
+        assert_eq!(
+            fields,
+            [
+                (":method".to_owned(), "POST".to_owned()),
+                (":authority".to_owned(), "example.com".to_owned()),
+                (":scheme".to_owned(), "https".to_owned()),
+                (":path".to_owned(), "/a/b?c=d".to_owned()),
+                ("x-first".to_owned(), "one".to_owned()),
+                ("x-second".to_owned(), "two".to_owned()),
+            ]
         );
     }
 

@@ -1,12 +1,10 @@
-//! Bindings to epoll (Linux, Android).
+//! Bindings to epoll (Linux).
 
 use std::io;
 use std::os::unix::io::{AsFd, AsRawFd, BorrowedFd, RawFd};
 use std::time::{Duration, Instant};
 
-#[cfg(not(target_os = "redox"))]
 use rustix::event::{eventfd, EventfdFlags};
-#[cfg(not(target_os = "redox"))]
 use rustix::time::{
     timerfd_create, timerfd_settime, Itimerspec, TimerfdClockId, TimerfdFlags, TimerfdTimerFlags,
 };
@@ -20,6 +18,12 @@ use rustix::pipe::{pipe, pipe_with, PipeFlags};
 
 use crate::{Event, PollMode};
 
+#[derive(Clone, Copy, Debug)]
+enum WakeMode {
+    Oneshot,
+    Level,
+}
+
 /// Interface to epoll.
 #[derive(Debug)]
 pub struct Poller {
@@ -28,40 +32,58 @@ pub struct Poller {
 
     /// Notifier used to wake up epoll.
     notifier: Notifier,
+    notifier_mode: WakeMode,
 
     /// File descriptor for the timerfd that produces timeouts.
     ///
-    /// Redox does not support timerfd.
-    #[cfg(not(target_os = "redox"))]
     timer_fd: Option<OwnedFd>,
 }
 
 impl Poller {
     /// Creates a new poller.
     pub fn new() -> io::Result<Poller> {
-        // Create an epoll instance.
-        //
-        // Use `epoll_create1` with `EPOLL_CLOEXEC`.
-        let epoll_fd = epoll::create(epoll::CreateFlags::CLOEXEC)?;
+        Self::new_with_timer(
+            epoll::create(epoll::CreateFlags::CLOEXEC)?,
+            WakeMode::Oneshot,
+            || {
+                timerfd_create(
+                    TimerfdClockId::Monotonic,
+                    TimerfdFlags::CLOEXEC | TimerfdFlags::NONBLOCK,
+                )
+                .ok()
+            },
+        )
+    }
 
+    pub fn new_without_timerfd() -> io::Result<Poller> {
+        Self::new_with_timer(epoll::create(epoll::CreateFlags::CLOEXEC)?, WakeMode::Level, || None)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn from_epoll(epoll_fd: OwnedFd) -> io::Result<Poller> {
+        if !fcntl_getfd(&epoll_fd)?.contains(FdFlags::CLOEXEC) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "epoll descriptor must be close-on-exec"));
+        }
+        Self::new_with_timer(epoll_fd, WakeMode::Level, || None)
+    }
+
+    fn new_with_timer(
+        epoll_fd: OwnedFd,
+        notifier_mode: WakeMode,
+        create_timer: impl FnOnce() -> Option<OwnedFd>,
+    ) -> io::Result<Poller> {
         // Set up notifier and timerfd.
         let notifier = Notifier::new()?;
-        #[cfg(not(target_os = "redox"))]
-        let timer_fd = timerfd_create(
-            TimerfdClockId::Monotonic,
-            TimerfdFlags::CLOEXEC | TimerfdFlags::NONBLOCK,
-        )
-        .ok();
+        let timer_fd = create_timer();
 
         let poller = Poller {
             epoll_fd,
             notifier,
-            #[cfg(not(target_os = "redox"))]
+            notifier_mode,
             timer_fd,
         };
 
         unsafe {
-            #[cfg(not(target_os = "redox"))]
             if let Some(ref timer_fd) = poller.timer_fd {
                 poller.add(
                     timer_fd.as_raw_fd(),
@@ -70,11 +92,20 @@ impl Poller {
                 )?;
             }
 
-            poller.add(
-                poller.notifier.as_fd().as_raw_fd(),
-                Event::readable(crate::NOTIFY_KEY),
-                PollMode::Oneshot,
-            )?;
+            let notifier = poller.notifier.as_fd();
+            match notifier_mode {
+                WakeMode::Level => epoll::add(
+                    &poller.epoll_fd,
+                    notifier,
+                    epoll::EventData::new_u64(crate::NOTIFY_KEY as u64),
+                    epoll::EventFlags::IN,
+                )?,
+                WakeMode::Oneshot => poller.add(
+                    notifier.as_raw_fd(),
+                    Event::readable(crate::NOTIFY_KEY),
+                    PollMode::Oneshot,
+                )?,
+            }
         }
 
         #[cfg(feature = "tracing")]
@@ -176,7 +207,6 @@ impl Poller {
 
         let timeout = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
 
-        #[cfg(not(target_os = "redox"))]
         let timer_fd = if timeout.is_some() {
             if let Some(ref timer_fd) = self.timer_fd {
                 // Configure the timeout using timerfd.
@@ -209,9 +239,6 @@ impl Poller {
             &None
         };
 
-        #[cfg(target_os = "redox")]
-        let timer_fd: Option<core::convert::Infallible> = None;
-
         // Timeout for epoll. In case of overflow, use no timeout.
         let timeout = match (timer_fd, timeout) {
             (_, Some(t)) if t == Duration::from_secs(0) => Some(Timespec::default()),
@@ -232,13 +259,15 @@ impl Poller {
             "new events",
         );
 
-        // Clear the notification (if received) and re-register interest in it.
+        // Clear the notification and rearm a one-shot notifier.
         self.notifier.clear();
-        self.modify(
-            self.notifier.as_fd(),
-            Event::readable(crate::NOTIFY_KEY),
-            PollMode::Oneshot,
-        )?;
+        if matches!(self.notifier_mode, WakeMode::Oneshot) {
+            self.modify(
+                self.notifier.as_fd(),
+                Event::readable(crate::NOTIFY_KEY),
+                PollMode::Oneshot,
+            )?;
+        }
         Ok(())
     }
 
@@ -281,7 +310,6 @@ impl Drop for Poller {
         #[cfg(feature = "tracing")]
         let _enter = span.enter();
 
-        #[cfg(not(target_os = "redox"))]
         if let Some(timer_fd) = self.timer_fd.take() {
             let _ = self.delete(timer_fd.as_fd());
         }
@@ -290,7 +318,6 @@ impl Drop for Poller {
 }
 
 /// `timespec` value that equals zero.
-#[cfg(not(target_os = "redox"))]
 const TS_ZERO: Timespec = unsafe { std::mem::transmute([0u8; std::mem::size_of::<Timespec>()]) };
 
 /// Get the EPOLL flags for the interest.
@@ -424,7 +451,6 @@ impl EventExtra {
 #[derive(Debug)]
 enum Notifier {
     /// The primary notifier, using eventfd.
-    #[cfg(not(target_os = "redox"))]
     EventFd(OwnedFd),
 
     /// The fallback notifier, using a pipe.
@@ -441,7 +467,6 @@ impl Notifier {
     /// Create a new notifier.
     fn new() -> io::Result<Self> {
         // Skip eventfd for testing if necessary.
-        #[cfg(not(target_os = "redox"))]
         {
             if !cfg!(polling_test_epoll_pipe) {
                 // Try to create an eventfd.
@@ -480,7 +505,6 @@ impl Notifier {
     /// The file descriptor to register in the poller.
     fn as_fd(&self) -> BorrowedFd<'_> {
         match self {
-            #[cfg(not(target_os = "redox"))]
             Notifier::EventFd(fd) => fd.as_fd(),
             Notifier::Pipe {
                 read_pipe: read, ..
@@ -491,7 +515,6 @@ impl Notifier {
     /// Notify the poller.
     fn notify(&self) {
         match self {
-            #[cfg(not(target_os = "redox"))]
             Self::EventFd(fd) => {
                 let buf: [u8; 8] = 1u64.to_ne_bytes();
                 let _ = write(fd, &buf);
@@ -506,7 +529,6 @@ impl Notifier {
     /// Clear the notification.
     fn clear(&self) {
         match self {
-            #[cfg(not(target_os = "redox"))]
             Self::EventFd(fd) => {
                 let mut buf = [0u8; 8];
                 let _ = read(fd, &mut buf);

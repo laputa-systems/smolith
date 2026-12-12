@@ -785,6 +785,7 @@ where
                     #[allow(unused)]
                     Ok(never) => match never {},
                     Err(_conn_is_eof) => {
+                        self.ping.ensure_not_timed_out()?;
                         trace!("connection task is closed, closing dispatch task");
                         return Poll::Ready(Ok(Dispatched::Shutdown));
                     }

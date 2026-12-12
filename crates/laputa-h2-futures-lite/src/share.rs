@@ -111,6 +111,18 @@ pub struct SendStream<B> {
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
 pub struct StreamId(u32);
 
+impl StreamId {
+    /// Stream ID 0.
+    pub const ZERO: StreamId = StreamId(0);
+}
+
+impl From<u32> for StreamId {
+    fn from(src: u32) -> Self {
+        assert_eq!(src & (1 << 31), 0, "invalid stream ID -- MSB is set");
+        StreamId(src)
+    }
+}
+
 impl From<StreamId> for u32 {
     fn from(src: StreamId) -> Self {
         src.0
@@ -137,6 +149,15 @@ impl From<StreamId> for u32 {
 #[must_use = "streams do nothing unless polled"]
 pub struct RecvStream {
     inner: FlowControl,
+}
+
+/// Selected frame bytes received on one HTTP/2 stream.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ReceivedFrameBytes {
+    /// Bytes in the last frame of each accepted header block, including its frame header.
+    pub header_block_ends: u64,
+    /// DATA frame headers and unpadded payload bytes.
+    pub data_headers_and_payloads: u64,
 }
 
 /// A handle to release window capacity to a remote stream.
@@ -448,6 +469,15 @@ impl RecvStream {
     /// It can be used immediately, or cloned to be used later.
     pub fn flow_control(&mut self) -> &mut FlowControl {
         &mut self.inner
+    }
+
+    /// Reports cumulative received frame bytes for the stream.
+    ///
+    /// Call after reading through end of stream to include all response frames.
+    /// # Panics
+    /// If the lock on the stream store has been poisoned.
+    pub fn received_frame_bytes(&self) -> ReceivedFrameBytes {
+        self.inner.inner.received_frame_bytes()
     }
 
     /// Returns the stream ID of this stream.

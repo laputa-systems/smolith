@@ -494,12 +494,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hermit-abi"
-version = "0.5.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
-
-[[package]]
 name = "hmac"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -800,7 +794,6 @@ name = "laputa-polling"
 version = "0.3.0"
 dependencies = [
  "cfg-if",
- "hermit-abi",
  "rustix",
 ]
 

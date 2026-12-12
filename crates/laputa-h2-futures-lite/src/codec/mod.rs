@@ -5,6 +5,7 @@ mod framed_write;
 pub use self::error::{SendError, UserError};
 
 use self::framed_read::FramedRead;
+pub(crate) use self::framed_read::DecodedFrame;
 use self::framed_write::FramedWrite;
 
 use crate::frame::{self, Data, Frame};
@@ -59,6 +60,10 @@ where
 }
 
 impl<T, B> Codec<T, B> {
+    pub fn index_content_length(&mut self, enabled: bool) {
+        self.framed_write().index_content_length(enabled);
+    }
+
     /// Updates the max received frame size.
     ///
     /// The change takes effect the next time a frame is decoded. In other
@@ -163,6 +168,12 @@ where
     }
 }
 
+impl<T: AsyncRead + Unpin, B> Codec<T, B> {
+    pub(crate) fn poll_frame(&mut self, cx: &mut Context<'_>) -> Poll<Option<Result<DecodedFrame, Error>>> {
+        Pin::new(&mut self.inner).poll_frame(cx)
+    }
+}
+
 impl<T, B> Stream for Codec<T, B>
 where
     T: AsyncRead + Unpin,
@@ -170,7 +181,7 @@ where
     type Item = Result<Frame, Error>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        Pin::new(&mut self.inner).poll_next(cx)
+        self.poll_frame(cx).map(|result| result.map(|frame| frame.map(|decoded| decoded.frame)))
     }
 }
 
