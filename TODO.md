@@ -16,16 +16,16 @@ HTTP findings use the H12T prefix and stay in [docs/h12tiny/TODO.md](docs/h12tin
 
 - **Area:** HTTP server lifecycle
 - **Where:** crates/h12tiny-server/src/lifecycle.rs (production), crates/h12tiny-server/src/conn/auto.rs (Builder::http2 configuration), docs/h12tiny/limits.md
-- **Problem:** A cleartext peer that sends the full HTTP/2 preface and then nothing was observed to retain the only connection slot beyond a 50 ms setup deadline, because the deadline ends after the preface. HTTP/1 has header_read_timeout, which production() sets to 10 s and which also bounds an idle keep-alive wait; HTTP/2 has no equivalent, and production() configures no HTTP/2 keep-alive interval or idle timeout. This is a missing idle bound rather than a setup deadline regression.
-- **Recommendation:** Decide the production bound for an HTTP/2 connection with no open streams (an idle timeout, or hyper HTTP/2 keep-alive pings with a timeout, which need the timer `production()` already installs) and record it in docs/h12tiny/limits.md. Revalidate that hyper exposes a suitable knob before choosing; if it does not, the choice belongs to the owner. Acceptance: a regression test shows an idle HTTP/2 peer is closed under `production()` while a connection with an active stream is not; make test and make lint.
+- **Problem:** A cleartext peer that sends the full HTTP/2 preface and then nothing was observed to retain the only connection slot beyond a 50 ms setup deadline, because the deadline ends after the preface. HTTP/1 has header_read_timeout, which production() sets to 10 s and which also bounds an idle keep-alive wait; HTTP/2 has no equivalent, and production() configures no HTTP/2 keep-alive interval or idle timeout. Hyper's server HTTP/2 builder exposes keep_alive_interval and keep_alive_timeout (crates/laputa-hyper-futures-lite/src/server/conn/http2.rs:231-243), but h12tiny-server's Http2Builder does not expose them (crates/h12tiny-server/src/conn/auto.rs:888-927) and production() sets neither. This is a missing idle bound rather than a setup deadline regression.
+- **Recommendation:** Decide the production bound for an HTTP/2 connection with no open streams (an idle timeout, or Hyper's HTTP/2 keep-alive interval and timeout, which use the timer `production()` already installs), expose it through h12tiny-server's Builder::http2, and record it in docs/h12tiny/limits.md. Acceptance: a regression test shows an idle HTTP/2 peer is closed under `production()` while a connection with an active stream is not; make test and make lint.
 - **Fix with:** lifecycle-concurrency
 - **Effort:** M
 
 ### SMOL-15 · P3 · Hyper FFI and capi are compiled but neither executed nor consumed
 
 - **Area:** Needs owner · Hyper FFI
-- **Where:** crates/laputa-hyper-futures-lite/src/ffi/, crates/laputa-hyper-futures-lite/capi/, .github/workflows/ci.yml:42
-- **Problem:** CI compiles the ffi feature under RUSTFLAGS=--cfg hyper_unstable_ffi (cargo check, ci.yml:42-43) but no repository check runs its tests or builds capi, and no workspace crate or documented consumer uses the C API. It is inherited upstream surface with no evidence that it works in this fork.
+- **Where:** crates/laputa-hyper-futures-lite/src/ffi/, crates/laputa-hyper-futures-lite/capi/, .github/workflows/ci.yml:50
+- **Problem:** CI compiles the ffi feature under RUSTFLAGS=--cfg hyper_unstable_ffi (cargo check, ci.yml:50-51) but no repository check runs its tests or builds capi, and no workspace crate or documented consumer uses the C API. It is inherited upstream surface with no evidence that it works in this fork.
 - **Recommendation:** Owner decision: either remove the ffi feature, src/ffi and capi from the fork, or keep them and add an executed FFI test lane (cargo test --features ffi under the unstable cfg) to CI.
 - **Fix with:** dead-code-archaeology
 - **Effort:** S
@@ -33,9 +33,9 @@ HTTP findings use the H12T prefix and stay in [docs/h12tiny/TODO.md](docs/h12tin
 ### SMOL-16 · P3 · CI verify job has no timeout
 
 - **Area:** Needs owner · CI
-- **Where:** .github/workflows/ci.yml:23
-- **Problem:** The verify job runs make test with no timeout-minutes. A hung accept_descriptor_exhaustion test before #24 held a Linux runner for over an hour before it was cancelled by hand.
-- **Recommendation:** Owner decision on CI work: add timeout-minutes to the verify and macOS test jobs, sized from recent run durations (about 6 minutes) with headroom.
+- **Where:** .github/workflows/ci.yml:23; .github/workflows/macos.yml:18
+- **Problem:** The verify job runs make lint and make test with no timeout-minutes, and the separately dispatched macOS test job in .github/workflows/macos.yml has none either (the job moved out of ci.yml in 6903952). A hung accept_descriptor_exhaustion test before #24 held a Linux runner for over an hour before it was cancelled by hand.
+- **Recommendation:** Owner decision on CI work: add timeout-minutes to the verify job in ci.yml and the macos job in macos.yml, sized from recent run durations (about 6 minutes for verify) with headroom.
 - **Fix with:** none
 - **Effort:** S
 
@@ -78,9 +78,9 @@ HTTP findings use the H12T prefix and stay in [docs/h12tiny/TODO.md](docs/h12tin
 ### SMOL-22 · P3 · HTTP/2 client request version boundary lacks coverage
 
 - **Area:** HTTP/2 client
-- **Where:** crates/laputa-h2-futures-lite/tests/h2-tests/tests/client_request.rs
-- **Problem:** The inherited request_with_h1_version test is ignored and empty, so it does not establish the behavior of an HTTP/1-version request passed to the HTTP/2 client.
-- **Recommendation:** Determine the intended public behavior and add a test that asserts it.
+- **Where:** crates/laputa-h2-futures-lite/tests/h2-tests/tests/client_request.rs; crates/laputa-h2-futures-lite/src/client.rs
+- **Problem:** The inherited request_with_h1_version test is ignored and empty, so it does not establish the behavior of an HTTP/1-version request passed to the HTTP/2 client. The client docs (crates/laputa-h2-futures-lite/src/client.rs:430-442, "A note on HTTP versions") say a request with a version below 2.0 preserves HTTP/1.1 characteristics: host headers are permitted and `:authority` is not included.
+- **Recommendation:** Add a test that asserts the documented behavior for a request whose version is below 2.0, or revise the docs if a different behavior is intended.
 - **Fix with:** none
 - **Effort:** M
 
@@ -141,7 +141,7 @@ HTTP findings use the H12T prefix and stay in [docs/h12tiny/TODO.md](docs/h12tin
 ### SMOL-17 · P4 · Lint baseline: the Hyper fork inherits the upstream clippy restriction group and make lint reports about 2,400 diagnostics
 
 - **Area:** lint baseline
-- **Where:** crates/laputa-hyper-futures-lite/Cargo.toml ([lints.clippy] restriction = warn), crates/laputa-h2-futures-lite/Cargo.toml and crates/h12tiny-client/Cargo.toml (manifest warnings)
+- **Where:** crates/laputa-hyper-futures-lite/Cargo.toml ([lints.clippy] restriction = warn), crates/laputa-h2-futures-lite/Cargo.toml, crates/h12tiny-client/Cargo.toml and crates/h12tiny-server/Cargo.toml (manifest warnings)
 - **Problem:** `make lint` exits 0 but prints about 2,400 warning diagnostics (65 distinct messages) at base 5c794c6: 673 `unwrap()` on a Result, 408 `#[test]` outside a `#[cfg(test)]` module, 301 `allow` without a reason, 284 `#[allow]`, mostly in the Hyper fork and its tests because the fork keeps hyper's `restriction` group at warn. The manifests also warn about `package.readme` (`cargo::manual_readme`) in both protocol forks and about unused dependencies (h12tiny-client: `futures-util`, `h12tiny-client-normalize`, `h12tiny-core`; h12tiny-server: `async-net`, `futures-util`, `h12tiny-core`). No lint is denied, so a real warning cannot stand out and CI cannot gate on a clean run.
 - **Recommendation:** Check each feature set before removing the six reported unused dependencies; the compiler reports them for the default make lint feature set only. Drop or silence readme only if the owner wants it, and decide whether the fork keeps the restriction group; if it stays, allow upstream test style groups with reasoned entries. Do not edit pristine upstream files for style. Record the make lint warning count before and after in the PR.
 - **Fix with:** none
@@ -151,8 +151,8 @@ HTTP findings use the H12T prefix and stay in [docs/h12tiny/TODO.md](docs/h12tin
 
 - **Area:** benchmark tooling
 - **Where:** benchmarks/twelve-dollar/tests/cancel-macos.sh; benchmarks/twelve-dollar/tests/cancel-smoke.sh; benchmarks/twelve-dollar/tests/summarize-latency.sh
-- **Problem:** These executable test fixtures have no documented or automated invocation found by name; they may be manually used, so their intended maintenance status is unclear.
-- **Recommendation:** Ask the owner whether manual invocation is still wanted; document and maintain the entry points if so, otherwise remove them after confirming no external users.
+- **Problem:** These executable test fixtures have no documented or automated invocation found by name. The Twelve Dollar benchmark was retired on 2026-12-09 (docs/roadmap.md, 7b18173), which preserves the benchmark directory, its useful tests and recorded results as historical material and does not authorize deleting them, so whether manual invocation of these fixtures remains a maintained entry point is still undecided.
+- **Recommendation:** Owner decision: if manual invocation is still wanted, document and maintain the entry points; otherwise mark them as unmaintained historical material. Do not remove them without a superseding owner decision, since the retirement note preserves the tests.
 - **Fix with:** dead-code-archaeology
 - **Effort:** S
 
