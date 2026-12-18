@@ -32,6 +32,7 @@ pub use http;
 const MAX_RESPONSE_HEAD_BYTES: usize = 64 * 1024;
 const MAX_CHUNK_LINE_BYTES: usize = 8 * 1024;
 const MAX_TRAILER_BYTES: usize = 64 * 1024;
+const MAX_COALESCED_REQUEST_BYTES: usize = 16 * 1024;
 
 /// A direct-origin blocking HTTP/1.1 client.
 #[derive(Clone)]
@@ -77,7 +78,7 @@ impl Client {
     ) -> Result<Response<ResponseBody>, Error> {
         let (parts, body) = request.into_parts();
         let content_length = body.len() as u64;
-        self.send(parts, content_length, body.as_slice(), timeout)
+        self.send(parts, content_length, body.as_slice(), io::empty(), timeout)
     }
 
     /// Sends one request whose body is read from `body` while it is written,
@@ -98,13 +99,14 @@ impl Client {
         timeout: Option<Duration>,
     ) -> Result<Response<ResponseBody>, Error> {
         let (parts, body) = request.into_parts();
-        self.send(parts, content_length, body, timeout)
+        self.send(parts, content_length, &[], body, timeout)
     }
 
     fn send(
         &self,
         parts: http::request::Parts,
         content_length: u64,
+        buffered_body: &[u8],
         body: impl Read,
         timeout: Option<Duration>,
     ) -> Result<Response<ResponseBody>, Error> {
@@ -135,7 +137,13 @@ impl Client {
             connection,
             deadline,
         };
-        write_request(&mut connection, request.into_parts().0, content_length, body)?;
+        write_request(
+            &mut connection,
+            request.into_parts().0,
+            content_length,
+            buffered_body,
+            body,
+        )?;
         read_response(connection, head_request, is_connect)
     }
 
@@ -940,10 +948,7 @@ impl Write for DispatchConnection {
 
     fn flush(&mut self) -> io::Result<()> {
         let result = match &mut self.connection {
-            Connection::Tcp(stream) => {
-                self.deadline.set_write_timeout(stream)?;
-                stream.flush()
-            }
+            Connection::Tcp(_) => Ok(()),
             #[cfg(feature = "tls")]
             Connection::Tls(stream) => {
                 let mut socket = DispatchSocket {
@@ -978,10 +983,14 @@ fn connect_tcp(host: &str, port: u16, timeout: Option<Duration>) -> io::Result<T
     }))
 }
 
+/// Writes the request line, headers, and any in-memory body that fits beside
+/// them as one buffer, so a small request is one socket write and one TLS
+/// record. A streamed body follows its head in separate writes.
 fn write_request(
-    connection: &mut DispatchConnection,
+    connection: &mut impl Write,
     mut parts: http::request::Parts,
     content_length: u64,
+    buffered_body: &[u8],
     body: impl Read,
 ) -> Result<(), Error> {
     if !parts.headers.contains_key(CONTENT_LENGTH) && !parts.headers.contains_key(TRANSFER_ENCODING)
@@ -998,21 +1007,31 @@ fn write_request(
             .insert(CONNECTION, HeaderValue::from_static("close"));
     }
 
-    write!(connection, "{} {} HTTP/1.1\r\n", parts.method, parts.uri)
-        .map_err(|error| Error::from_io(ErrorKind::SendRequest, error))?;
+    let mut head = Vec::with_capacity(512);
+    head.extend_from_slice(parts.method.as_str().as_bytes());
+    head.push(b' ');
+    head.extend_from_slice(parts.uri.to_string().as_bytes());
+    head.extend_from_slice(b" HTTP/1.1\r\n");
     for (name, value) in &parts.headers {
-        connection
-            .write_all(name.as_str().as_bytes())
-            .and_then(|()| connection.write_all(b": "))
-            .and_then(|()| connection.write_all(value.as_bytes()))
-            .and_then(|()| connection.write_all(b"\r\n"))
-            .map_err(|error| Error::from_io(ErrorKind::SendRequest, error))?;
+        head.extend_from_slice(name.as_str().as_bytes());
+        head.extend_from_slice(b": ");
+        head.extend_from_slice(value.as_bytes());
+        head.extend_from_slice(b"\r\n");
     }
-    connection
-        .write_all(b"\r\n")
-        .map_err(|error| Error::from_io(ErrorKind::SendRequest, error))?;
-    let sent = io::copy(&mut body.take(content_length), connection)
-        .map_err(|error| Error::from_io(ErrorKind::SendRequest, error))?;
+    head.extend_from_slice(b"\r\n");
+    let mut separate_body = buffered_body;
+    if head.len() + buffered_body.len() <= MAX_COALESCED_REQUEST_BYTES {
+        head.extend_from_slice(buffered_body);
+        separate_body = &[];
+    }
+    let send_error = |error| Error::from_io(ErrorKind::SendRequest, error);
+    connection.write_all(&head).map_err(send_error)?;
+    if !separate_body.is_empty() {
+        connection.write_all(separate_body).map_err(send_error)?;
+    }
+    let streamed = content_length.saturating_sub(buffered_body.len() as u64);
+    let sent = io::copy(&mut body.take(streamed), &mut *connection).map_err(send_error)?
+        + buffered_body.len() as u64;
     if sent != content_length {
         return Err(Error::with_source(
             ErrorKind::SendRequest,
@@ -2080,6 +2099,122 @@ mod tests {
         assert_eq!(body, b"close-delimited");
         assert!(response.body().is_complete());
         server.join().unwrap();
+    }
+
+    #[derive(Default)]
+    struct RecordedWrites(Vec<Vec<u8>>);
+
+    impl Write for RecordedWrites {
+        fn write(&mut self, input: &[u8]) -> std::io::Result<usize> {
+            self.0.push(input.to_vec());
+            Ok(input.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn stats_post(body: &[u8]) -> http::request::Parts {
+        Request::builder()
+            .method("POST")
+            .uri("/ingest")
+            .header("host", "stats.example")
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer token")
+            .header("user-agent", "stats-agent")
+            .header("accept", "application/json")
+            .header("content-length", body.len().to_string())
+            .body(())
+            .unwrap()
+            .into_parts()
+            .0
+    }
+
+    #[test]
+    fn small_fixed_length_request_is_one_write() {
+        let body = [b'x'; 266];
+        let mut writes = RecordedWrites::default();
+        super::write_request(&mut writes, stats_post(&body), 266, &body, std::io::empty())
+            .unwrap();
+
+        assert_eq!(writes.0.len(), 1, "head and body share one write");
+        let sent = &writes.0[0];
+        assert!(sent.starts_with(b"POST /ingest HTTP/1.1\r\n"));
+        assert!(sent.ends_with(&body));
+        let head_end = super::find_head_end(sent).unwrap();
+        assert_eq!(sent.len(), head_end + 4 + 266);
+        assert!(std::str::from_utf8(&sent[..head_end])
+            .unwrap()
+            .to_ascii_lowercase()
+            .contains("connection: close"));
+    }
+
+    #[test]
+    fn large_fixed_length_body_follows_its_head_in_one_more_write() {
+        let body = vec![b'y'; super::MAX_COALESCED_REQUEST_BYTES];
+        let mut writes = RecordedWrites::default();
+        super::write_request(
+            &mut writes,
+            stats_post(&body),
+            body.len() as u64,
+            &body,
+            std::io::empty(),
+        )
+        .unwrap();
+
+        assert_eq!(writes.0.len(), 2);
+        assert!(writes.0[0].ends_with(b"\r\n\r\n"));
+        assert_eq!(writes.0[1], body);
+    }
+
+    #[test]
+    fn streamed_body_is_not_read_before_its_head_is_written() {
+        let mut writes = RecordedWrites::default();
+        super::write_request(
+            &mut writes,
+            stats_post(b"hello"),
+            5,
+            &[],
+            std::io::Cursor::new(b"hello".to_vec()),
+        )
+        .unwrap();
+
+        assert_eq!(writes.0.len(), 2);
+        assert!(writes.0[0].ends_with(b"\r\n\r\n"));
+        assert_eq!(writes.0[1], b"hello");
+    }
+
+    #[test]
+    fn loopback_server_receives_a_small_post_in_one_read() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut input = [0_u8; 4096];
+            let read = stream.read(&mut input).unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            input[..read].to_vec()
+        });
+
+        let body = vec![b'z'; 266];
+        let request = Request::builder()
+            .method("POST")
+            .uri(format!("http://{address}/ingest"))
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer token")
+            .header("user-agent", "stats-agent")
+            .header("accept", "application/json")
+            .body(body.clone())
+            .unwrap();
+        Client::new()
+            .request_with_timeout(request, Some(Duration::from_secs(5)))
+            .unwrap();
+
+        let first_read = server.join().unwrap();
+        assert!(first_read.ends_with(&body), "the first read holds the whole request");
     }
 
     #[test]
