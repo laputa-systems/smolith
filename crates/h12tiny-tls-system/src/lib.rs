@@ -175,13 +175,7 @@ impl SystemVerifier {
     /// Builders that return `Result` call this to surface configuration
     /// failures at build time instead of on first use.
     pub fn preload(&self) -> Result<(), SystemTrustError> {
-        let mut state = self.state.lock().map_err(|_| {
-            SystemTrustError::new(
-                SystemTrustErrorKind::Unavailable,
-                "system trust state is unavailable",
-            )
-        })?;
-        state.ensure_loaded(&self.provider)
+        self.loaded_state().map(drop)
     }
 
     /// Reports the trusted source after loading the store.
@@ -189,6 +183,10 @@ impl SystemVerifier {
     /// On Apple platforms this distinguishes native evaluation from PEM files
     /// selected through `SSL_CERT_FILE` or `SSL_CERT_DIR`.
     pub fn trust_source(&self) -> Result<SystemTrustSource, SystemTrustError> {
+        Ok(self.loaded_state()?.source())
+    }
+
+    fn loaded_state(&self) -> Result<std::sync::MutexGuard<'_, State>, SystemTrustError> {
         let mut state = self.state.lock().map_err(|_| {
             SystemTrustError::new(
                 SystemTrustErrorKind::Unavailable,
@@ -196,18 +194,11 @@ impl SystemVerifier {
             )
         })?;
         state.ensure_loaded(&self.provider)?;
-        Ok(state.source())
+        Ok(state)
     }
 
     fn verifier_for_handshake(&self) -> Result<Arc<dyn ServerCertVerifier>, SystemTrustError> {
-        let mut state = self.state.lock().map_err(|_| {
-            SystemTrustError::new(
-                SystemTrustErrorKind::Unavailable,
-                "system trust state is unavailable",
-            )
-        })?;
-        state.ensure_loaded(&self.provider)?;
-        Ok(state.active_verifier())
+        Ok(self.loaded_state()?.active_verifier())
     }
 }
 
@@ -348,6 +339,43 @@ impl State {
     }
 }
 
+/// Native description of a rejected chain missing an issuer. Available by
+/// downcasting the source of Rustls `CertificateError::Other`.
+#[derive(Debug)]
+pub struct PlatformChainFailure(String);
+
+impl fmt::Display for PlatformChainFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for PlatformChainFailure {}
+
+#[cfg(target_vendor = "apple")]
+fn chain_failure(
+    leaf: &CertificateDer<'_>,
+    intermediates: &[CertificateDer<'_>],
+    name: &ServerName<'_>,
+) -> Option<PlatformChainFailure> {
+    use security_framework::certificate::SecCertificate;
+    use security_framework::policy::SecPolicy;
+    use security_framework::secure_transport::SslProtocolSide;
+    use security_framework::trust::SecTrust;
+
+    // rustls-platform-verifier drops the CFError for errSecCreateChainFailed.
+    // Recover only the description, offline, after the original rejection.
+    let chain = std::iter::once(leaf)
+        .chain(intermediates)
+        .map(|cert| SecCertificate::from_der(cert.as_ref()))
+        .collect::<Result<Vec<_>, _>>().ok()?;
+    let policy = SecPolicy::create_ssl(SslProtocolSide::SERVER, Some(&name.to_str()));
+    let mut trust = SecTrust::create_with_certificates(&chain, &[policy]).ok()?;
+    trust.set_network_fetch_allowed(false).ok()?;
+    let reason = trust.evaluate_with_error().err()?;
+    (reason.code() == -25318).then(|| PlatformChainFailure(reason.to_string()))
+}
+
 #[cfg(any(target_vendor = "apple", test))]
 fn platform_diagnostic(
     error: TlsError,
@@ -387,12 +415,25 @@ impl ServerCertVerifier for SystemVerifier {
         ocsp_response: &[u8],
         now: UnixTime,
     ) -> Result<ServerCertVerified, TlsError> {
-        let verifier = self
-            .verifier_for_handshake()
-            .map_err(TlsError::from)?;
+        let state = self.loaded_state().map_err(TlsError::from)?;
+        #[cfg(target_vendor = "apple")]
+        let platform = matches!(*state, State::Platform { .. });
+        let verifier = state.active_verifier();
+        drop(state);
         let result = verifier.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now);
         #[cfg(target_vendor = "apple")]
-        let result = result.map_err(|error| platform_diagnostic(error, end_entity, server_name));
+        if platform {
+            return result.map_err(|error| {
+                if matches!(error, TlsError::InvalidCertificate(rustls::CertificateError::UnknownIssuer)) {
+                    if let Some(detail) = chain_failure(end_entity, intermediates, server_name) {
+                        return TlsError::InvalidCertificate(rustls::CertificateError::Other(
+                            rustls::OtherError(Arc::new(detail)),
+                        ));
+                    }
+                }
+                platform_diagnostic(error, end_entity, server_name)
+            });
+        }
         result
     }
 

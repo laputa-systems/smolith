@@ -18,3 +18,4 @@ rustc-hash = { workspace = true }
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 rustls-platform-verifier = { workspace = true }
+security-framework = { workspace = true }

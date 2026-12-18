@@ -94,6 +94,7 @@ rustls-webpki = { version = "0.103.16", default-features = false }
 rustls-native-certs = "0.8.5"
 openssl-probe = "0.2"
 rustls-platform-verifier = "0.7.1"
+security-framework = "3.7.0"
 
 h12tiny-core = { version = "0.9.0", path = "crates/h12tiny-core", default-features = false }
 h12tiny-client = { version = "0.9.0", path = "crates/h12tiny-client", default-features = false }

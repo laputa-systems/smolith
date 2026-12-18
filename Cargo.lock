@@ -701,6 +701,7 @@ dependencies = [
  "rustls-native-certs",
  "rustls-platform-verifier",
  "rustls-webpki",
+ "security-framework",
 ]
 
 [[package]]

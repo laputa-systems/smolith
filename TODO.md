@@ -84,15 +84,6 @@ HTTP findings use the H12T prefix and stay in [docs/h12tiny/TODO.md](docs/h12tin
 - **Fix with:** test-audit
 - **Effort:** S
 
-### SMOL-29 · P3 · h12tiny-client-sync: expose a certificate verifier hook and the first TLS record
-
-- **Area:** HTTP client TLS
-- **Where:** h12tiny-client-sync tls, h12tiny-tls-system
-- **Problem:** ctrs client must report TLS failures in Go crypto/tls and x509 wording to match the Docker CLI (ctrs CTRS-150). On macOS the platform verifier hides the certificate at verification time, so the name-mismatch and untrusted-chain wording cannot be built; and on a direct HTTPS connection ctrs cannot see the first bytes of a non-TLS answer, so it cannot tell Go first record does not look like a TLS handshake from an HTTP answer.
-- **Recommendation:** Add a verifier hook that receives the presented chain and the platform verdict, and surface the first record bytes on a handshake failure; ctrs then maps them to Go wording without depending on h12tiny-tls-system directly.
-- **Fix with:** api-surface-and-module-boundaries
-- **Effort:** M
-
 ### SMOL-33 · P3 · Release the response shutdown handle to h12tiny-client-sync 0.9 consumers
 
 - **Area:** HTTP client

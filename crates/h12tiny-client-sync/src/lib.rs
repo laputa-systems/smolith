@@ -386,7 +386,7 @@ impl Builder {
 }
 
 #[cfg(feature = "tls")]
-pub use h12tiny_tls_system::{ClientTrustSource, SystemTrustSource};
+pub use h12tiny_tls_system::{ClientTrustSource, PlatformChainFailure, SystemTrustSource};
 
 /// Rustls configuration builder for the blocking HTTP/1.1 client.
 ///

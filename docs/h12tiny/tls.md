@@ -36,7 +36,14 @@ not a metrics framework.
 On Apple platforms a rejected hostname can include the requested name and
 the leaf's alternative names. The system verifier enriches only a rejection
 and preserves it even if the name check succeeds. It reports
-`errSecNotTrusted` as Rustls `UnknownIssuer`. With TLS enabled, the blocking
+`errSecNotTrusted` as Rustls `UnknownIssuer`. When the platform verifier
+has discarded the reason for a missing issuer, an offline evaluation of
+the same chain can recover the localized `errSecCreateChainFailed` message.
+Only that code produces a `PlatformChainFailure` inside Rustls
+`CertificateError::Other`. All other outcomes preserve the original failure.
+Explicit roots and PEM verification skip this lookup.
+
+With TLS enabled, the blocking
 client's `Error::first_record_header()` returns the first five response bytes
 of a failed handshake when available. Callers can distinguish a plaintext
 HTTP reply without opening a second connection.
