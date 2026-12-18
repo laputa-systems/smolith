@@ -15,12 +15,13 @@ use async_net::TcpListener;
 use futures_channel::oneshot;
 use futures_rustls::TlsAcceptor;
 use h12tiny::client::{Client, Connector, Protocol};
+use h12tiny::io::FuturesIo;
 use h12tiny::runtime::BoxExecutor;
 use h12tiny::server::serve_tls;
 use h12tiny::util::{self, BoxBody, ResponseBodyExt};
 use h12tiny::web::{Router, get};
 use http::{Request, StatusCode};
-use support::{SmolExecutor, fixture_client_config, fixture_server_config};
+use support::{SmolExecutor, fixture_client_config, fixture_server_config, h2_server};
 
 async fn serve_web_tls_once(http2: bool) -> (u16, oneshot::Sender<()>, smol::Task<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -34,6 +35,19 @@ async fn serve_web_tls_once(http2: bool) -> (u16, oneshot::Sender<()>, smol::Tas
             vec![b"http/1.1".to_vec()]
         };
         let router = Router::<()>::new().route("/web", get(|| async { "tls-router" }));
+        if http2 {
+            let (stream, _) = listener.accept().await.unwrap();
+            let tls = TlsAcceptor::from(Arc::new(config))
+                .accept(stream)
+                .await
+                .unwrap();
+            h2_server()
+                .serve_connection(FuturesIo::new(tls), router)
+                .await
+                .unwrap();
+            let _ = shutdown_rx.await;
+            return;
+        }
         serve_tls(
             listener,
             TlsAcceptor::from(Arc::new(config)),

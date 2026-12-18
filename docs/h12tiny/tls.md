@@ -104,7 +104,8 @@ and verifier updates remain separate requirements.
 ## Server side
 
 Server applications provide their own Rustls server configuration and
-`TlsAcceptor`; advertise `h2` and `http/1.1` when serving both protocols.
+`TlsAcceptor`; advertise only `http/1.1`, because the server does not serve
+HTTP/2 and refuses a connection that negotiates `h2`.
 Select a crypto provider per Rustls configuration. h12tiny does not install or
 consult a process-global provider.
 

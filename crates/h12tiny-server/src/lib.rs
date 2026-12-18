@@ -1,10 +1,9 @@
-#![cfg(any(feature = "http1", feature = "http2"))]
+#![cfg(feature = "http1")]
 
 //! Server endpoint surface.
 //!
-//! The connection policy selects HTTP/1.1 or HTTP/2 from plaintext preface
-//! detection or TLS ALPN. Raw HTTP/1 upgrades are exposed only with the
-//! optional `upgrade` feature.
+//! Connections speak HTTP/1.1; a TLS client that negotiates `h2` is refused.
+//! Raw HTTP/1 upgrades are exposed only with the optional `upgrade` feature.
 
 pub mod conn;
 

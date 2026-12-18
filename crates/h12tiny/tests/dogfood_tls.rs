@@ -23,6 +23,7 @@ use h12tiny::client::{
     Client, Connector, DialFuture, Dialer, ErrorKind, Protocol, ResponseInfo, TcpConnected,
     TcpDialFuture, TcpDialer,
 };
+use h12tiny::io::FuturesIo;
 use h12tiny::runtime::BoxExecutor;
 use h12tiny::server::conn::auto;
 use http::header::CONTENT_LENGTH;
@@ -31,7 +32,7 @@ use hyper::body::Incoming;
 use hyper::service::Service;
 use support::{
     ConnectionCounters, FullBody, SmolExecutor, YieldingBody, collect, fixture_client_config,
-    fixture_server_config,
+    fixture_server_config, h2_server,
 };
 
 #[derive(Clone)]
@@ -304,14 +305,13 @@ fn concurrent_first_tls_h2_requests_share_one_handshake_and_session() {
             assert_eq!(tls.get_ref().1.alpn_protocol(), Some(&b"h2"[..]));
             server_counters.tls_completed();
             server_counters.h2_opened();
-            auto::Builder::new(BoxExecutor::new(SmolExecutor))
-                .serve_tls_connection(
-                    tls,
+            h2_server()
+                .serve_connection(
+                    FuturesIo::new(tls),
                     EchoService {
                         counters: server_counters.clone(),
                     },
                 )
-                .unwrap()
                 .await
                 .unwrap();
         });

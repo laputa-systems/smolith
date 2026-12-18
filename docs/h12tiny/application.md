@@ -13,8 +13,8 @@ The optional `json` feature adds JSON helpers.
 `h12tiny-web` provides a protocol-neutral router with static, parameter, and
 catch-all paths; method dispatch; `State`, `Path`, `Extension`, `Bytes`,
 raw request and query extraction; and a small `IntoResponse` conversion.
-The same service can be used with H1, H2, cleartext auto selection, or TLS
-server connections.
+The same service can be used with H1 server connections, cleartext or TLS, or
+passed to Hyper's HTTP/2 server directly.
 
 Router body limits and timeouts set with `Router::body_limit` and
 `Router::timeout` apply to routes present when configured, including only

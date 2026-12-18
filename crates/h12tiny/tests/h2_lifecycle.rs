@@ -1,4 +1,4 @@
-#![cfg(all(feature = "client", feature = "server", feature = "http2"))]
+#![cfg(all(feature = "client", feature = "http2"))]
 
 mod support;
 
@@ -12,12 +12,10 @@ use futures_channel::oneshot;
 use futures_util::future;
 use h12tiny::client::{Client, ErrorKind, Http2Settings, Protocol};
 use h12tiny::io::FuturesIo;
-use h12tiny::runtime::BoxExecutor;
-use h12tiny::server::conn::auto;
 use http::{Request, Response, StatusCode};
 use hyper::body::Incoming;
 use hyper::service::Service;
-use support::{ConnectionCounters, CounterSnapshot, FullBody, SmolExecutor, collect};
+use support::{ConnectionCounters, CounterSnapshot, FullBody, SmolExecutor, collect, h2_server};
 
 #[derive(Clone)]
 struct DelayService {
@@ -57,7 +55,7 @@ fn cancelling_one_h2_response_future_does_not_poison_the_shared_session() {
             let (stream, _) = listener.accept().await.unwrap();
             server_counters.tcp_opened();
             server_counters.h2_opened();
-            auto::Builder::new(BoxExecutor::new(SmolExecutor))
+            h2_server()
                 .serve_connection(
                     FuturesIo::new(stream),
                     DelayService {
@@ -155,17 +153,12 @@ fn closed_h2_session_is_evicted_and_the_next_request_reconnects() {
             let (first, _) = listener.accept().await.unwrap();
             server_counters.tcp_opened();
             server_counters.h2_opened();
-            let first_builder = auto::Builder::new(BoxExecutor::new(SmolExecutor));
-            let first_connection = Box::pin(
-                first_builder
-                    .serve_connection(
-                        FuturesIo::new(first),
-                        DelayService {
-                            counters: server_counters.clone(),
-                        },
-                    )
-                    .into_owned(),
-            );
+            let first_connection = Box::pin(h2_server().serve_connection(
+                FuturesIo::new(first),
+                DelayService {
+                    counters: server_counters.clone(),
+                },
+            ));
             let close = Box::pin(async move {
                 let _ = close_first_rx.await;
             });
@@ -190,7 +183,7 @@ fn closed_h2_session_is_evicted_and_the_next_request_reconnects() {
             let (second, _) = listener.accept().await.unwrap();
             server_counters.tcp_opened();
             server_counters.h2_opened();
-            auto::Builder::new(BoxExecutor::new(SmolExecutor))
+            h2_server()
                 .serve_connection(
                     FuturesIo::new(second),
                     DelayService {

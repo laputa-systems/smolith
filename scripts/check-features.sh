@@ -71,7 +71,6 @@ sync_client_plain=$(tree -p h12tiny-client-sync --no-default-features)
 sync_client_tls=$(tree -p h12tiny-client-sync --no-default-features --features tls)
 server_h1_tls=$(tree -p h12tiny-server --no-default-features --features http1,tls)
 server_h1=$(tree -p h12tiny-server --no-default-features --features http1)
-server_h2=$(tree -p h12tiny-server --no-default-features --features http2)
 util_plain=$(tree -p h12tiny-util --no-default-features)
 web_plain=$(tree -p h12tiny-web --no-default-features)
 web_websocket=$(tree -p h12tiny-web --no-default-features --features websocket)
@@ -120,10 +119,6 @@ require_absent webpki-roots "$server_h1_tls" "TLS H1 server"
 for package in laputa-h2-futures-lite h12tiny-client h12tiny-web serde serde_json tokio; do
     require_absent "$package" "$server_h1" "H1-only server"
 done
-require_present laputa-h2-futures-lite "$server_h2" "H2-only server"
-for package in h12tiny-client h12tiny-web serde serde_json tokio; do
-    require_absent "$package" "$server_h2" "H2-only server"
-done
 
 for package in serde serde_json tokio h12tiny-client h12tiny-server h12tiny-web; do
     require_absent "$package" "$util_plain" "util without json"
@@ -163,7 +158,6 @@ for label_and_graph in \
     "TLS sync client:$sync_client_tls" \
     "TLS H1 server:$server_h1_tls" \
     "H1-only server:$server_h1" \
-    "H2-only server:$server_h2" \
     "util without json:$util_plain" \
     "web without json/query:$web_plain" \
     "web WebSocket feature:$web_websocket" \
@@ -184,15 +178,11 @@ cargo check -p h12tiny-client --no-default-features --features http2,tls
 cargo check -p h12tiny-client-sync --no-default-features
 cargo check -p h12tiny-client-sync --no-default-features --features tls
 cargo check -p h12tiny-server --no-default-features --features http1
-cargo check -p h12tiny-server --no-default-features --features http2
-cargo check -p h12tiny-server --no-default-features --features http1,http2
 cargo check -p h12tiny-server --no-default-features --features http1,tls
-cargo check -p h12tiny-server --no-default-features --features http2,tls
 cargo check -p h12tiny --no-default-features --features client,http1
 cargo check -p h12tiny --no-default-features --features client,http2
 cargo check -p h12tiny --no-default-features --features client-sync,tls
 cargo check -p h12tiny --no-default-features --features server,http1
-cargo check -p h12tiny --no-default-features --features server,http2
 cargo check -p h12tiny --no-default-features --features websocket
 cargo check -p h12tiny-web --no-default-features --features websocket-client
 cargo check -p h12tiny --no-default-features --features websocket-client
@@ -201,6 +191,6 @@ cargo check -p h12tiny --no-default-features --features full
 
 # Single-protocol defaults are compiled out of the all-features test suite.
 cargo test --locked -p h12tiny --no-default-features --features client,server,http1,tls --test dogfood_tls_h1_only
-cargo test --locked -p h12tiny --no-default-features --features client,server,http2 --test dogfood_h2_prior h2_only_build_default_uses_cleartext_prior_knowledge
+cargo test --locked -p h12tiny --no-default-features --features client,http2 --test dogfood_h2_prior h2_only_build_default_uses_cleartext_prior_knowledge
 
 printf '%s\n' 'feature and dependency isolation checks passed'
