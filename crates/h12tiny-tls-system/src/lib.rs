@@ -348,6 +348,36 @@ impl State {
     }
 }
 
+#[cfg(any(target_vendor = "apple", test))]
+fn platform_diagnostic(
+    error: TlsError,
+    leaf: &CertificateDer<'_>,
+    name: &ServerName<'_>,
+) -> TlsError {
+    use rustls::CertificateError;
+    use rustls::Error::InvalidCertificate;
+
+    match &error {
+        InvalidCertificate(CertificateError::NotValidForName) => {
+            if let Ok(cert) = rustls::server::ParsedCertificate::try_from(leaf) {
+                if let Err(detail @ InvalidCertificate(CertificateError::NotValidForNameContext { .. })) =
+                    rustls::client::verify_server_name(&cert, name)
+                {
+                    return detail;
+                }
+            }
+        }
+        // rustls-platform-verifier retains errSecNotTrusted only as a suffix.
+        InvalidCertificate(CertificateError::Other(reason))
+            if reason.to_string().ends_with(": -67843") =>
+        {
+            return InvalidCertificate(CertificateError::UnknownIssuer);
+        }
+        _ => {}
+    }
+    error
+}
+
 impl ServerCertVerifier for SystemVerifier {
     fn verify_server_cert(
         &self,
@@ -360,7 +390,10 @@ impl ServerCertVerifier for SystemVerifier {
         let verifier = self
             .verifier_for_handshake()
             .map_err(TlsError::from)?;
-        verifier.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
+        let result = verifier.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now);
+        #[cfg(target_vendor = "apple")]
+        let result = result.map_err(|error| platform_diagnostic(error, end_entity, server_name));
+        result
     }
 
     fn verify_tls12_signature(
@@ -1074,6 +1107,37 @@ impl TrustFingerprint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn platform_name_detail_cannot_overrule_a_rejection() {
+        use rustls::CertificateError::{NotValidForName, NotValidForNameContext, Revoked};
+        use rustls::Error::InvalidCertificate;
+
+        let leaf = CertificateDer::from(include_bytes!("../../h12tiny/tests/fixtures/tls/cert.der").as_slice());
+        let other = ServerName::try_from("other.example").unwrap();
+        let local = ServerName::try_from("localhost").unwrap();
+        let rejected = InvalidCertificate(NotValidForName);
+        assert!(matches!(
+            platform_diagnostic(rejected.clone(), &leaf, &other),
+            InvalidCertificate(NotValidForNameContext { expected, presented })
+                if expected == other && presented.iter().any(|s| s.contains("localhost"))
+        ));
+        assert_eq!(platform_diagnostic(rejected.clone(), &leaf, &local), rejected);
+        assert_eq!(platform_diagnostic(InvalidCertificate(Revoked), &leaf, &other), InvalidCertificate(Revoked));
+    }
+
+    #[test]
+    fn only_the_platform_untrusted_code_maps_to_unknown_issuer() {
+        use rustls::{CertificateError, OtherError};
+        let leaf = CertificateDer::from(&[][..]);
+        let name = ServerName::try_from("localhost").unwrap();
+        let classify = |message: &'static str| {
+            let reason = OtherError(Arc::new(std::io::Error::other(message)));
+            platform_diagnostic(TlsError::InvalidCertificate(CertificateError::Other(reason)), &leaf, &name)
+        };
+        assert_eq!(classify("untrusted: -67843"), TlsError::InvalidCertificate(CertificateError::UnknownIssuer));
+        assert!(matches!(classify("other: -678430"), TlsError::InvalidCertificate(CertificateError::Other(_))));
+    }
 
     #[test]
     fn designated_bundle_failures_are_classified() {

@@ -33,6 +33,14 @@ also records terminal request failures as `DebugEvent::ConnectionFailed` with
 the error kind; like other debug events, it is a best-effort inspection hook,
 not a metrics framework.
 
+On Apple platforms a rejected hostname can include the requested name and
+the leaf's alternative names. The system verifier enriches only a rejection
+and preserves it even if the name check succeeds. It reports
+`errSecNotTrusted` as Rustls `UnknownIssuer`. With TLS enabled, the blocking
+client's `Error::first_record_header()` returns the first five response bytes
+of a failed handshake when available. Callers can distinguish a plaintext
+HTTP reply without opening a second connection.
+
 Trust sources have explicit authority. The designated certificate file
 (`SSL_CERT_FILE` when set, otherwise the probed default) must parse to at
 least one usable root: every `CERTIFICATE` block must base64-decode and

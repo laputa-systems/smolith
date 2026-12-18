@@ -263,13 +263,19 @@ impl Client {
         let mut session = rustls::ClientConnection::new(self.tls.clone(), server_name)
             .map_err(|error| Error::with_source(ErrorKind::Tls, error))?;
         {
+            let mut header = [0; 5];
             let mut socket = DispatchSocket {
                 stream: &mut stream,
                 deadline,
+                header: &mut header,
             };
-            session
-                .complete_io(&mut socket)
-                .map_err(|error| Error::from_io(ErrorKind::Tls, error))?;
+            if let Err(cause) = session.complete_io(&mut socket) {
+                let mut error = Error::from_io(ErrorKind::Tls, cause);
+                if socket.header.is_empty() {
+                    error.first_record = Some(header);
+                }
+                return Err(error);
+            }
             deadline
                 .remaining_now()
                 .map_err(|error| Error::from_io(ErrorKind::Tls, error))?;
@@ -501,6 +507,8 @@ impl Default for ClientTlsConfigBuilder {
 /// Error returned while establishing, writing, or parsing one request.
 #[derive(Debug)]
 pub struct Error {
+    #[cfg(feature = "tls")]
+    first_record: Option<[u8; 5]>,
     kind: ErrorKind,
     source: Option<Box<dyn StdError + Send + Sync>>,
     before_response: bool,
@@ -530,6 +538,8 @@ impl Error {
         Self {
             kind,
             source: None,
+            #[cfg(feature = "tls")]
+            first_record: None,
             before_response: false,
         }
     }
@@ -543,6 +553,8 @@ impl Error {
         Self {
             kind,
             source: Some(source.into()),
+            #[cfg(feature = "tls")]
+            first_record: None,
             before_response: false,
         }
     }
@@ -554,6 +566,13 @@ impl Error {
             kind
         };
         Self::with_source(kind, error)
+    }
+
+    /// The first five bytes received during a failed TLS handshake, if complete.
+    /// These bytes may come from a plaintext peer.
+    #[cfg(feature = "tls")]
+    pub fn first_record_header(&self) -> Option<[u8; 5]> {
+        self.first_record
     }
 
     /// Returns the boundary at which this request failed.
@@ -1016,6 +1035,7 @@ struct DispatchConnection {
 
 #[cfg(feature = "tls")]
 struct DispatchSocket<'a> {
+    header: &'a mut [u8],
     stream: &'a mut TcpStream,
     deadline: DispatchDeadline,
 }
@@ -1024,7 +1044,10 @@ struct DispatchSocket<'a> {
 impl Read for DispatchSocket<'_> {
     fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
         self.deadline.set_read_timeout(self.stream)?;
-        check_deadline_after(self.deadline, self.stream.read(output))
+        let n = check_deadline_after(self.deadline, self.stream.read(output))?;
+        let take = n.min(self.header.len());
+        self.header.write_all(&output[..take])?;
+        Ok(n)
     }
 }
 
@@ -1082,6 +1105,7 @@ impl Read for DispatchConnection {
             #[cfg(feature = "tls")]
             Connection::Tls(stream) => {
                 let mut socket = DispatchSocket {
+                    header: &mut [],
                     stream: &mut stream.sock,
                     deadline: self.deadline,
                 };
@@ -1102,6 +1126,7 @@ impl Write for DispatchConnection {
             #[cfg(feature = "tls")]
             Connection::Tls(stream) => {
                 let mut socket = DispatchSocket {
+                    header: &mut [],
                     stream: &mut stream.sock,
                     deadline: self.deadline,
                 };
@@ -1117,6 +1142,7 @@ impl Write for DispatchConnection {
             #[cfg(feature = "tls")]
             Connection::Tls(stream) => {
                 let mut socket = DispatchSocket {
+                    header: &mut [],
                     stream: &mut stream.sock,
                     deadline: self.deadline,
                 };
@@ -1499,6 +1525,26 @@ mod tests {
     use http::Request;
 
     use super::{Client, ErrorKind};
+
+    #[cfg(feature = "tls")]
+    #[test]
+    fn failed_handshake_keeps_only_a_complete_first_header() {
+        for (reply, expected) in [(b"HTTP/1.1".as_slice(), Some(*b"HTTP/")), (b"HT", None)] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let peer = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket.read_exact(&mut [0; 5]).unwrap();
+                socket.write_all(reply).unwrap();
+                socket.shutdown(std::net::Shutdown::Write).unwrap();
+                let _ = std::io::copy(&mut socket, &mut std::io::sink());
+            });
+            let client = Client::builder().build();
+            let error = client.connect_tls(addr.ip().to_string(), addr.port()).err().unwrap();
+            assert_eq!(error.first_record_header(), expected);
+            peer.join().unwrap();
+        }
+    }
 
     struct ReleasedBody {
         release: mpsc::Receiver<()>,
