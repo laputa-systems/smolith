@@ -3,20 +3,22 @@
 //! `h12tiny-client-sync` is deliberately independent of the futures-I/O
 //! client. It uses only `std::net` and, with the optional `tls` feature,
 //! synchronous Rustls. There is no HTTP/2 negotiation, executor, connection
-//! pool, proxy policy, redirect policy, or background driver.
+//! pool, proxy policy, redirect policy, or background driver. A client may
+//! opt in to one idle connection with [`Builder::keep_alive`].
 //!
 //! Requests use absolute `http` or `https` URIs to select their peer. Before
 //! bytes are written, the shared direct-origin normalization boundary derives
 //! the authority, synthesizes `Host` when requested, and writes an HTTP/1.1
 //! origin-form target. Responses own their blocking body reader; dropping a
-//! body closes its connection, so callers must not infer connection reuse from
-//! body completion.
+//! body closes its connection unless that option is on and the response was read
+//! to the end of its length-delimited body.
 
 use std::error::Error as StdError;
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::num::NonZeroU64;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use h12tiny_client_normalize::{
@@ -39,8 +41,53 @@ const MAX_COALESCED_REQUEST_BYTES: usize = 16 * 1024;
 pub struct Client {
     connect_timeout: Option<Duration>,
     set_host: bool,
+    keep_alive: Option<KeepAlive>,
     #[cfg(feature = "tls")]
     tls: std::sync::Arc<rustls::ClientConfig>,
+}
+
+/// Marks a buffered request as safe to send a second time.
+///
+/// Insert it into the request's extensions. When [`Builder::keep_alive`] is on
+/// and the request fails on a reused connection before any response byte
+/// arrives (a write error, or the peer closing or resetting the connection),
+/// the client sends it once more on a fresh connection. Timeouts are not
+/// retried. The marker asserts that the server may safely see the request
+/// twice; it is ignored by [`Client::request_streaming`], whose body is
+/// consumed once, and when no connection was reused.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Replayable;
+
+#[derive(Clone)]
+struct KeepAlive {
+    max_idle: Duration,
+    slot: IdleSlot,
+}
+
+#[derive(Clone, Default)]
+struct IdleSlot(Arc<Mutex<Option<Idle>>>);
+
+struct Idle {
+    origin: Origin,
+    connection: Connection,
+    since: Instant,
+}
+
+impl IdleSlot {
+    fn take(&self, origin: &Origin, max_idle: Duration) -> Option<Connection> {
+        let idle = self.0.lock().unwrap_or_else(PoisonError::into_inner).take()?;
+        (idle.origin == *origin && idle.since.elapsed() <= max_idle).then_some(idle.connection)
+    }
+
+    fn put(&self, idle: Idle) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(idle);
+    }
+}
+
+#[derive(Clone)]
+struct Reuse {
+    slot: IdleSlot,
+    origin: Origin,
 }
 
 impl Client {
@@ -78,7 +125,15 @@ impl Client {
     ) -> Result<Response<ResponseBody>, Error> {
         let (parts, body) = request.into_parts();
         let content_length = body.len() as u64;
-        self.send(parts, content_length, body.as_slice(), io::empty(), timeout)
+        let replayable = parts.extensions.get::<Replayable>().is_some();
+        self.send(
+            parts,
+            content_length,
+            body.as_slice(),
+            io::empty(),
+            timeout,
+            replayable,
+        )
     }
 
     /// Sends one request whose body is read from `body` while it is written,
@@ -99,7 +154,7 @@ impl Client {
         timeout: Option<Duration>,
     ) -> Result<Response<ResponseBody>, Error> {
         let (parts, body) = request.into_parts();
-        self.send(parts, content_length, &[], body, timeout)
+        self.send(parts, content_length, &[], body, timeout, false)
     }
 
     fn send(
@@ -107,8 +162,9 @@ impl Client {
         parts: http::request::Parts,
         content_length: u64,
         buffered_body: &[u8],
-        body: impl Read,
+        mut body: impl Read,
         timeout: Option<Duration>,
+        replayable: bool,
     ) -> Result<Response<ResponseBody>, Error> {
         if matches!(timeout, Some(timeout) if timeout.is_zero()) {
             return Err(Error::new(ErrorKind::InvalidTimeout));
@@ -130,21 +186,45 @@ impl Client {
         normalize_http1_request(&mut request, self.set_host);
 
         let head_request = request.method() == Method::HEAD;
-        let connection = self.connect(&origin)?;
+        let mut parts = request.into_parts().0;
+        let keep_alive = self
+            .keep_alive
+            .as_ref()
+            .filter(|_| !has_close_token(&parts.headers));
+        let idle = keep_alive.and_then(|keep_alive| keep_alive.slot.take(&origin, keep_alive.max_idle));
+        let reuse = keep_alive.map(|keep_alive| Reuse {
+            slot: keep_alive.slot.clone(),
+            origin: origin.clone(),
+        });
+        let mut reused = idle.is_some();
+        let mut connection = match idle {
+            Some(connection) => connection,
+            None => self.connect(&origin)?,
+        };
         let deadline = DispatchDeadline::start(timeout)
             .map_err(|error| Error::from_io(ErrorKind::SendRequest, error))?;
-        let mut connection = DispatchConnection {
-            connection,
-            deadline,
-        };
-        write_request(
-            &mut connection,
-            request.into_parts().0,
-            content_length,
-            buffered_body,
-            body,
-        )?;
-        read_response(connection, head_request, is_connect)
+        loop {
+            let mut attempt = DispatchConnection {
+                connection,
+                deadline,
+            };
+            let result = write_request(
+                &mut attempt,
+                &mut parts,
+                content_length,
+                buffered_body,
+                &mut body,
+                self.keep_alive.is_none(),
+            )
+            .and_then(|()| read_response(attempt, head_request, is_connect, reuse.clone()));
+            match result {
+                Err(error) if reused && replayable && error.before_response && !error.is_timeout() => {
+                    reused = false;
+                    connection = self.connect(&origin)?;
+                }
+                result => return result,
+            }
+        }
     }
 
     fn connect(&self, origin: &Origin) -> Result<Connection, Error> {
@@ -233,6 +313,7 @@ impl Builder {
             client: Client {
                 connect_timeout: None,
                 set_host: true,
+                keep_alive: None,
                 #[cfg(feature = "tls")]
                 tls: std::sync::Arc::new(default_tls_config()),
             },
@@ -256,6 +337,33 @@ impl Builder {
     pub fn set_host(mut self, enabled: bool) -> Self {
         self.client.set_host = enabled;
         self
+    }
+
+    /// Keeps one idle connection for later requests to the same origin.
+    ///
+    /// Off by default: every request then opens its own connection and sends
+    /// `Connection: close`. With this option the client omits that header
+    /// and, once a response with a `Content-Length` or chunked body (or no
+    /// body) has been read to its end, retains the connection for up to
+    /// `max_idle`. There is one slot per client, shared by its clones, and no
+    /// pool: a concurrent request opens its own connection, and the last
+    /// connection returned wins the slot.
+    ///
+    /// Any error, a close-delimited or HTTP/1.0 response, `Connection: close`
+    /// from either side, a body dropped before its end, or a request to
+    /// another origin drops the connection. Expiry is checked when the next
+    /// request starts; an idle connection is not closed in the background.
+    /// See [`Replayable`] for requests that survive a stale connection. A
+    /// zero `max_idle` is rejected.
+    pub fn keep_alive(mut self, max_idle: Duration) -> Result<Self, Error> {
+        if max_idle.is_zero() {
+            return Err(Error::new(ErrorKind::InvalidTimeout));
+        }
+        self.client.keep_alive = Some(KeepAlive {
+            max_idle,
+            slot: IdleSlot::default(),
+        });
+        Ok(self)
     }
 
     /// Replaces the Rustls configuration used for HTTPS connections.
@@ -395,6 +503,7 @@ impl Default for ClientTlsConfigBuilder {
 pub struct Error {
     kind: ErrorKind,
     source: Option<Box<dyn StdError + Send + Sync>>,
+    before_response: bool,
 }
 
 /// Stable classification for a blocking client failure.
@@ -418,13 +527,23 @@ pub enum ErrorKind {
 
 impl Error {
     fn new(kind: ErrorKind) -> Self {
-        Self { kind, source: None }
+        Self {
+            kind,
+            source: None,
+            before_response: false,
+        }
+    }
+
+    fn before_response(mut self) -> Self {
+        self.before_response = true;
+        self
     }
 
     fn with_source(kind: ErrorKind, source: impl Into<Box<dyn StdError + Send + Sync>>) -> Self {
         Self {
             kind,
             source: Some(source.into()),
+            before_response: false,
         }
     }
 
@@ -478,9 +597,11 @@ impl StdError for Error {
 
 /// Blocking response body that owns its TCP or TLS connection.
 pub struct ResponseBody {
-    connection: Connection,
+    connection: Option<Connection>,
     buffered: Vec<u8>,
     mode: BodyMode,
+    reuse: Option<Reuse>,
+    read_timeout_set: bool,
 }
 
 /// A handle to interrupt I/O on a blocking response connection.
@@ -503,9 +624,12 @@ impl ResponseBody {
     /// Duplicates the underlying socket for shutdown from another thread.
     ///
     /// Keep the handle only as long as the body so the duplicate does not
-    /// extend the lifetime of the connection after reading.
+    /// extend the lifetime of the connection after reading. A client built
+    /// with [`Builder::keep_alive`] hands its connection back when the body
+    /// ends, after which this fails and an existing handle would act on the
+    /// idle connection.
     pub fn shutdown_handle(&self) -> io::Result<ResponseBodyShutdown> {
-        self.connection.socket().try_clone().map(ResponseBodyShutdown)
+        self.connection()?.socket().try_clone().map(ResponseBodyShutdown)
     }
 
     /// Sets the timeout for each subsequent blocking body read.
@@ -517,7 +641,40 @@ impl ResponseBody {
         if self.is_complete() {
             return Ok(());
         }
-        self.connection.set_read_timeout(timeout)
+        self.connection()?.set_read_timeout(timeout)?;
+        self.read_timeout_set = timeout.is_some();
+        Ok(())
+    }
+
+    fn connection(&self) -> io::Result<&Connection> {
+        self.connection.as_ref().ok_or_else(connection_released)
+    }
+
+    fn connection_mut(&mut self) -> io::Result<&mut Connection> {
+        self.connection.as_mut().ok_or_else(connection_released)
+    }
+
+    fn release_if_reusable(&mut self) {
+        let framed_end = matches!(
+            self.mode,
+            BodyMode::Empty
+                | BodyMode::ContentLength(0)
+                | BodyMode::Chunked(ChunkedBody::Complete)
+        );
+        if !framed_end || !self.buffered.is_empty() {
+            return;
+        }
+        let (Some(reuse), Some(connection)) = (self.reuse.take(), self.connection.take()) else {
+            return;
+        };
+        if self.read_timeout_set && connection.set_read_timeout(None).is_err() {
+            return;
+        }
+        reuse.slot.put(Idle {
+            origin: reuse.origin,
+            connection,
+            since: Instant::now(),
+        });
     }
 
     /// Reports whether HTTP framing has already reached the end of this body.
@@ -542,7 +699,7 @@ impl ResponseBody {
             self.buffered.drain(..count);
             return Ok(count);
         }
-        self.connection.read(output)
+        self.connection_mut()?.read(output)
     }
 
     fn read_exact_buffered(&mut self, output: &mut [u8]) -> io::Result<()> {
@@ -574,7 +731,7 @@ impl ResponseBody {
                 ));
             }
             let mut input = [0_u8; 4096];
-            let read = self.connection.read(&mut input)?;
+            let read = self.connection_mut()?.read(&mut input)?;
             if read == 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
@@ -663,6 +820,14 @@ impl ResponseBody {
 
 impl Read for ResponseBody {
     fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        let read = self.read_framed(output)?;
+        self.release_if_reusable();
+        Ok(read)
+    }
+}
+
+impl ResponseBody {
+    fn read_framed(&mut self, output: &mut [u8]) -> io::Result<usize> {
         if output.is_empty() {
             return Ok(0);
         }
@@ -988,10 +1153,11 @@ fn connect_tcp(host: &str, port: u16, timeout: Option<Duration>) -> io::Result<T
 /// record. A streamed body follows its head in separate writes.
 fn write_request(
     connection: &mut impl Write,
-    mut parts: http::request::Parts,
+    parts: &mut http::request::Parts,
     content_length: u64,
     buffered_body: &[u8],
     body: impl Read,
+    send_close: bool,
 ) -> Result<(), Error> {
     if !parts.headers.contains_key(CONTENT_LENGTH) && !parts.headers.contains_key(TRANSFER_ENCODING)
     {
@@ -999,9 +1165,9 @@ fn write_request(
             .expect("the decimal length of a body is a valid HTTP header value");
         parts.headers.insert(CONTENT_LENGTH, value);
     }
-    // The client has no idle pool. State this explicitly so a server can
+    // Without connection reuse, state this explicitly so a server can
     // terminate close-delimited responses and body drop never strands a peer.
-    if !parts.headers.contains_key(CONNECTION) {
+    if send_close && !parts.headers.contains_key(CONNECTION) {
         parts
             .headers
             .insert(CONNECTION, HeaderValue::from_static("close"));
@@ -1025,9 +1191,10 @@ fn write_request(
         separate_body = &[];
     }
     let send_error = |error| Error::from_io(ErrorKind::SendRequest, error);
-    connection.write_all(&head).map_err(send_error)?;
+    let write_error = |error| send_error(error).before_response();
+    connection.write_all(&head).map_err(write_error)?;
     if !separate_body.is_empty() {
-        connection.write_all(separate_body).map_err(send_error)?;
+        connection.write_all(separate_body).map_err(write_error)?;
     }
     let streamed = content_length.saturating_sub(buffered_body.len() as u64);
     let sent = io::copy(&mut body.take(streamed), &mut *connection).map_err(send_error)?
@@ -1041,19 +1208,26 @@ fn write_request(
             ),
         ));
     }
-    connection
-        .flush()
-        .map_err(|error| Error::from_io(ErrorKind::SendRequest, error))
+    connection.flush().map_err(write_error)
 }
 
 fn read_response(
     mut connection: DispatchConnection,
     head_request: bool,
     connect_request: bool,
+    reuse: Option<Reuse>,
 ) -> Result<Response<ResponseBody>, Error> {
     let mut buffered = Vec::new();
+    let mut response_started = false;
     loop {
-        let end = read_response_head(&mut connection, &mut buffered)?;
+        let end = read_response_head(&mut connection, &mut buffered).map_err(|error| {
+            if response_started || !buffered.is_empty() {
+                error
+            } else {
+                error.before_response()
+            }
+        })?;
+        response_started = true;
         let head = buffered.drain(..end).collect::<Vec<_>>();
         buffered.drain(..4);
         let (status, version, headers) = parse_response_head(&head)?;
@@ -1070,11 +1244,20 @@ fn read_response(
         }
         let mode = response_body_mode(&headers, status, head_request)?;
         let connection = connection.finish()?;
-        let mut response = Response::new(ResponseBody {
-            connection,
+        let reuse = reuse.filter(|_| {
+            version == Version::HTTP_11
+                && !has_close_token(&headers)
+                && !matches!(mode, BodyMode::Eof)
+        });
+        let mut body = ResponseBody {
+            connection: Some(connection),
             buffered,
             mode,
-        });
+            reuse,
+            read_timeout_set: false,
+        };
+        body.release_if_reusable();
+        let mut response = Response::new(body);
         *response.status_mut() = status;
         *response.version_mut() = version;
         *response.headers_mut() = headers;
@@ -1248,6 +1431,21 @@ fn response_error(message: &'static str) -> Error {
     )
 }
 
+fn connection_released() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::NotConnected,
+        "the response body returned its connection for reuse",
+    )
+}
+
+fn has_close_token(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(CONNECTION)
+        .iter()
+        .flat_map(|value| value.as_bytes().split(|byte| *byte == b','))
+        .any(|token| trim_ows(token).eq_ignore_ascii_case(b"close"))
+}
+
 fn is_timeout(error: &io::Error) -> bool {
     matches!(
         error.kind(),
@@ -1294,7 +1492,7 @@ impl StdError for UnsupportedAlpn {}
 #[cfg(test)]
 mod tests {
     use std::io::{Read, Write};
-    use std::net::TcpListener;
+    use std::net::{TcpListener, TcpStream};
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
@@ -2135,8 +2333,15 @@ mod tests {
     fn small_fixed_length_request_is_one_write() {
         let body = [b'x'; 266];
         let mut writes = RecordedWrites::default();
-        super::write_request(&mut writes, stats_post(&body), 266, &body, std::io::empty())
-            .unwrap();
+        super::write_request(
+            &mut writes,
+            &mut stats_post(&body),
+            266,
+            &body,
+            std::io::empty(),
+            true,
+        )
+        .unwrap();
 
         assert_eq!(writes.0.len(), 1, "head and body share one write");
         let sent = &writes.0[0];
@@ -2156,10 +2361,11 @@ mod tests {
         let mut writes = RecordedWrites::default();
         super::write_request(
             &mut writes,
-            stats_post(&body),
+            &mut stats_post(&body),
             body.len() as u64,
             &body,
             std::io::empty(),
+            true,
         )
         .unwrap();
 
@@ -2173,10 +2379,11 @@ mod tests {
         let mut writes = RecordedWrites::default();
         super::write_request(
             &mut writes,
-            stats_post(b"hello"),
+            &mut stats_post(b"hello"),
             5,
             &[],
             std::io::Cursor::new(b"hello".to_vec()),
+            true,
         )
         .unwrap();
 
@@ -2215,6 +2422,319 @@ mod tests {
 
         let first_read = server.join().unwrap();
         assert!(first_read.ends_with(&body), "the first read holds the whole request");
+    }
+
+    const OK_TWO_BYTES: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+
+    struct Plan {
+        responses: Vec<&'static [u8]>,
+        close_after: bool,
+    }
+
+    fn plan(responses: &[&'static [u8]], close_after: bool) -> Plan {
+        Plan {
+            responses: responses.to_vec(),
+            close_after,
+        }
+    }
+
+    fn accept_within(listener: &TcpListener) -> Option<TcpStream> {
+        let give_up = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < give_up {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    stream.set_nonblocking(false).unwrap();
+                    return Some(stream);
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(1)),
+            }
+        }
+        None
+    }
+
+    fn read_request(stream: &mut TcpStream) -> Option<Vec<u8>> {
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut request = Vec::new();
+        loop {
+            if let Some(end) = super::find_head_end(&request) {
+                let head = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+                let length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length: "))
+                    .map_or(0, |value| value.trim().parse::<usize>().unwrap());
+                if request.len() >= end + 4 + length {
+                    return Some(request);
+                }
+            }
+            let mut input = [0_u8; 1024];
+            let read = stream.read(&mut input).unwrap_or(0);
+            if read == 0 {
+                return None;
+            }
+            request.extend_from_slice(&input[..read]);
+        }
+    }
+
+    type Served = std::thread::JoinHandle<(Vec<Vec<u8>>, TcpListener)>;
+
+    fn serve(listener: TcpListener, plans: Vec<Plan>, closed: mpsc::Sender<()>) -> Served {
+        listener.set_nonblocking(true).unwrap();
+        std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            let mut held = Vec::new();
+            for plan in plans {
+                let mut stream = accept_within(&listener).expect("the client opened the planned connection");
+                for response in plan.responses {
+                    requests.push(read_request(&mut stream).expect("the client sent the planned request"));
+                    stream.write_all(response).unwrap();
+                }
+                if plan.close_after {
+                    drop(stream);
+                    let _ = closed.send(());
+                } else {
+                    held.push(stream);
+                }
+            }
+            (requests, listener)
+        })
+    }
+
+    fn assert_no_further_connection(listener: &TcpListener) {
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+            "the client opened a connection the plan did not expect"
+        );
+    }
+
+    fn post(
+        client: &Client,
+        address: std::net::SocketAddr,
+        replayable: bool,
+    ) -> Result<Vec<u8>, super::Error> {
+        let mut builder = Request::builder()
+            .method("POST")
+            .uri(format!("http://{address}/ingest"));
+        if replayable {
+            builder = builder.extension(super::Replayable);
+        }
+        let request = builder.body(b"ping".to_vec()).unwrap();
+        let mut response = client.request_with_timeout(request, Some(Duration::from_secs(5)))?;
+        let mut body = Vec::new();
+        response
+            .body_mut()
+            .read_to_end(&mut body)
+            .map_err(|error| super::Error::from_io(ErrorKind::Response, error))?;
+        Ok(body)
+    }
+
+    fn keep_alive_client(max_idle: Duration) -> Client {
+        Client::builder().keep_alive(max_idle).unwrap().build()
+    }
+
+    #[test]
+    fn keep_alive_serves_sequential_requests_on_one_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (closed, _) = mpsc::channel();
+        let server = serve(
+            listener,
+            vec![plan(
+                &[
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nfirst",
+                    b"HTTP/1.1 204 No Content\r\n\r\n",
+                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n6\r\nsecond\r\n0\r\n\r\n",
+                ],
+                false,
+            )],
+            closed,
+        );
+
+        let client = keep_alive_client(Duration::from_secs(60));
+        assert_eq!(post(&client, address, false).unwrap(), b"first");
+        assert_eq!(post(&client, address, false).unwrap(), b"");
+        assert_eq!(post(&client, address, false).unwrap(), b"second");
+
+        let (requests, listener) = server.join().unwrap();
+        assert_eq!(requests.len(), 3);
+        for request in requests {
+            let request = String::from_utf8(request).unwrap().to_ascii_lowercase();
+            assert!(!request.contains("connection:"), "{request}");
+        }
+        assert_no_further_connection(&listener);
+    }
+
+    #[test]
+    fn default_client_sends_connection_close_and_opens_a_connection_per_request() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (closed, _) = mpsc::channel();
+        let server = serve(
+            listener,
+            vec![plan(&[OK_TWO_BYTES], false), plan(&[OK_TWO_BYTES], false)],
+            closed,
+        );
+
+        let client = Client::new();
+        assert_eq!(post(&client, address, false).unwrap(), b"ok");
+        assert_eq!(post(&client, address, false).unwrap(), b"ok");
+
+        let (requests, listener) = server.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        for request in requests {
+            let request = String::from_utf8(request).unwrap().to_ascii_lowercase();
+            assert!(request.contains("connection: close\r\n"), "{request}");
+        }
+        assert_no_further_connection(&listener);
+    }
+
+    #[test]
+    fn replayable_request_is_retried_after_the_server_closes_between_requests() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (closed, server_closed) = mpsc::channel();
+        let server = serve(
+            listener,
+            vec![plan(&[OK_TWO_BYTES], true), plan(&[OK_TWO_BYTES], false)],
+            closed,
+        );
+
+        let client = keep_alive_client(Duration::from_secs(60));
+        assert_eq!(post(&client, address, true).unwrap(), b"ok");
+        server_closed.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(post(&client, address, true).unwrap(), b"ok");
+
+        let (requests, listener) = server.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[1].ends_with(b"ping"), "the retry carries the whole body");
+        assert_no_further_connection(&listener);
+    }
+
+    #[test]
+    fn non_replayable_request_fails_after_the_server_closes_between_requests() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (closed, server_closed) = mpsc::channel();
+        let server = serve(
+            listener,
+            vec![plan(&[OK_TWO_BYTES], true), plan(&[OK_TWO_BYTES], false)],
+            closed,
+        );
+
+        let client = keep_alive_client(Duration::from_secs(60));
+        assert_eq!(post(&client, address, false).unwrap(), b"ok");
+        server_closed.recv_timeout(Duration::from_secs(5)).unwrap();
+        let error = post(&client, address, false).expect_err("the stale connection is not retried");
+        assert!(matches!(
+            error.kind(),
+            ErrorKind::SendRequest | ErrorKind::Response
+        ));
+        assert_eq!(
+            post(&client, address, false).unwrap(),
+            b"ok",
+            "the failed connection was dropped, so the next request dials again"
+        );
+
+        let (requests, listener) = server.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_no_further_connection(&listener);
+    }
+
+    #[test]
+    fn idle_bound_expiry_drops_the_connection() {
+        let error = match Client::builder().keep_alive(Duration::ZERO) {
+            Ok(_) => panic!("zero idle bound was accepted"),
+            Err(error) => error,
+        };
+        assert_eq!(error.kind(), ErrorKind::InvalidTimeout);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (closed, _) = mpsc::channel();
+        let server = serve(
+            listener,
+            vec![plan(&[OK_TWO_BYTES], false), plan(&[OK_TWO_BYTES], false)],
+            closed,
+        );
+
+        let client = keep_alive_client(Duration::from_millis(100));
+        assert_eq!(post(&client, address, false).unwrap(), b"ok");
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(post(&client, address, false).unwrap(), b"ok");
+
+        let (requests, listener) = server.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_no_further_connection(&listener);
+    }
+
+    #[test]
+    fn keep_alive_drops_connections_that_cannot_be_reused() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (closed, _) = mpsc::channel();
+        let server = serve(
+            listener,
+            vec![
+                plan(
+                    &[b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"],
+                    false,
+                ),
+                plan(&[b"HTTP/1.1 200 OK\r\n\r\nok"], true),
+                plan(&[OK_TWO_BYTES], false),
+                plan(&[b"HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nok"], false),
+                plan(&[OK_TWO_BYTES, OK_TWO_BYTES], false),
+            ],
+            closed,
+        );
+
+        let client = keep_alive_client(Duration::from_secs(60));
+        assert_eq!(post(&client, address, false).unwrap(), b"ok");
+        assert_eq!(post(&client, address, false).unwrap(), b"ok");
+        let request = Request::builder()
+            .method("POST")
+            .uri(format!("http://{address}/ingest"))
+            .body(b"ping".to_vec())
+            .unwrap();
+        drop(
+            client
+                .request_with_timeout(request, Some(Duration::from_secs(5)))
+                .unwrap(),
+        );
+        assert_eq!(post(&client, address, false).unwrap(), b"ok");
+        assert_eq!(post(&client, address, false).unwrap(), b"ok");
+        assert_eq!(post(&client, address, false).unwrap(), b"ok");
+
+        let (requests, listener) = server.join().unwrap();
+        assert_eq!(requests.len(), 6);
+        assert_no_further_connection(&listener);
+    }
+
+    #[test]
+    fn caller_supplied_connection_close_is_not_reused() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (closed, _) = mpsc::channel();
+        let server = serve(
+            listener,
+            vec![plan(&[OK_TWO_BYTES], false), plan(&[OK_TWO_BYTES], false)],
+            closed,
+        );
+
+        let client = keep_alive_client(Duration::from_secs(60));
+        for _ in 0..2 {
+            let request = Request::builder()
+                .uri(format!("http://{address}/ingest"))
+                .header("Connection", "Close")
+                .body(Vec::new())
+                .unwrap();
+            let mut response = client
+                .request_with_timeout(request, Some(Duration::from_secs(5)))
+                .unwrap();
+            response.body_mut().read_to_end(&mut Vec::new()).unwrap();
+        }
+
+        let (_, listener) = server.join().unwrap();
+        assert_no_further_connection(&listener);
     }
 
     #[test]
