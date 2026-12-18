@@ -23,6 +23,10 @@ impl hyper::rt::Executor<BoxSendFuture> for SmolExecutor {
     }
 }
 
+pub fn h2_server() -> hyper::server::conn::http2::Builder<h12tiny::runtime::BoxExecutor> {
+    hyper::server::conn::http2::Builder::new(h12tiny::runtime::BoxExecutor::new(SmolExecutor))
+}
+
 /// A finite body that produces one data frame. It lets integration tests cover
 /// request and response payloads without adding a body-helper dependency.
 #[derive(Debug)]

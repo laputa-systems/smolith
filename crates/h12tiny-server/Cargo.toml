@@ -10,7 +10,6 @@ repository = "https://github.com/laputa-systems/smolith"
 [features]
 default = []
 http1 = ["hyper/server", "hyper/http1"]
-http2 = ["hyper/server", "hyper/http2"]
 tls = ["dep:futures-rustls", "dep:rustls"]
 upgrade = ["http1"]
 

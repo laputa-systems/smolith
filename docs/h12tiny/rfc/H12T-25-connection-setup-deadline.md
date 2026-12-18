@@ -20,6 +20,12 @@ Shutdown still cancels pending setup.
 A whole-connection deadline would terminate valid long-lived responses.
 Reusing the HTTP/1 header deadline alone would leave negotiation unbounded.
 
+## Revision
+
+On 2026-12-18 server HTTP/2 was removed. Cleartext setup now ends at the peer's
+first byte, and TLS setup ends when the handshake completes. The HTTP/2 preface
+rules above no longer apply.
+
 ## Verification
 
 The detector unit test controls deadline completion directly for silent input,

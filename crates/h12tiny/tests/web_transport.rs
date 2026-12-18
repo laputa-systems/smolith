@@ -18,7 +18,7 @@ use h12tiny::web::{Router, get};
 use http::{Request, StatusCode};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use support::SmolExecutor;
+use support::{SmolExecutor, h2_server};
 
 struct CountingAllocator;
 
@@ -64,17 +64,19 @@ async fn serve_once(h2: bool) -> (std::net::SocketAddr, smol::Task<()>) {
     let address = listener.local_addr().unwrap();
     let server = smol::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
-        let builder = auto::Builder::new(BoxExecutor::new(SmolExecutor));
-        let builder = if h2 {
-            builder.http2_only()
-        } else {
-            builder.http1_only()
-        };
         let router = Router::<()>::new().route("/web", get(|| async { "router" }));
-        builder
-            .serve_connection(FuturesIo::new(stream), router)
-            .await
-            .unwrap();
+        if h2 {
+            h2_server()
+                .serve_connection(FuturesIo::new(stream), router)
+                .await
+                .unwrap();
+        } else {
+            auto::Builder::new(BoxExecutor::new(SmolExecutor))
+                .http1_only()
+                .serve_connection(FuturesIo::new(stream), router)
+                .await
+                .unwrap();
+        }
     });
     (address, server)
 }

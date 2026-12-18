@@ -1,4 +1,4 @@
-#![cfg(all(feature = "client", feature = "server", feature = "http2"))]
+#![cfg(all(feature = "client", feature = "http2"))]
 
 use std::convert::Infallible;
 use std::future::{Ready, ready};
@@ -18,7 +18,6 @@ use h12tiny::client::{Client, Protocol};
 use h12tiny::client::{ConnectionProtocol, ResponseInfo};
 use h12tiny::io::FuturesIo;
 use h12tiny::runtime::{BoxExecutor, BoxSendFuture};
-use h12tiny::server::conn::auto;
 use http::{Request, Response, StatusCode};
 use http_body::{Body, Frame};
 use hyper::body::Incoming;
@@ -79,13 +78,13 @@ impl Service<Request<Incoming>> for CountingService {
 }
 
 #[test]
-fn h2_client_and_auto_server_interoperate_over_cleartext_prior_knowledge() {
+fn h2_client_and_hyper_peer_interoperate_over_cleartext_prior_knowledge() {
     smol::block_on(async {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = smol::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
-            auto::Builder::new(BoxExecutor::new(SmolExecutor))
+            hyper::server::conn::http2::Builder::new(BoxExecutor::new(SmolExecutor))
                 .serve_connection(FuturesIo::new(stream), EmptyService)
                 .await
                 .unwrap();
@@ -120,7 +119,7 @@ fn h2_only_build_default_uses_cleartext_prior_knowledge() {
         let address = listener.local_addr().unwrap();
         let server = smol::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
-            auto::Builder::new(BoxExecutor::new(SmolExecutor))
+            hyper::server::conn::http2::Builder::new(BoxExecutor::new(SmolExecutor))
                 .serve_connection(FuturesIo::new(stream), EmptyService)
                 .await
                 .unwrap();
@@ -156,7 +155,7 @@ fn concurrent_first_h2_requests_share_one_establishment_and_session() {
             // Accept exactly one socket: a duplicate H2 establishment would
             // leave one of the client futures parked and fail the deadline.
             let (stream, _) = listener.accept().await.unwrap();
-            auto::Builder::new(BoxExecutor::new(SmolExecutor))
+            hyper::server::conn::http2::Builder::new(BoxExecutor::new(SmolExecutor))
                 .serve_connection(FuturesIo::new(stream), CountingService(server_count))
                 .await
                 .unwrap();

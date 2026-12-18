@@ -1,15 +1,14 @@
 # Server and upgrades
 
-The server serves HTTP/1.1 and HTTP/2 connections over caller-provided
-futures-I/O streams. Listener lifecycle helpers support async-net TCP and,
+The server serves HTTP/1.1 connections over caller-provided futures-I/O
+streams. It does not serve HTTP/2: HTTP/1.1 is the fleet transport, and
+HTTP/2 stays a client feature. Listener lifecycle helpers support async-net TCP and,
 where available, Unix listeners.
 
-## Protocol selection
+## Protocol handling
 
-For cleartext auto serving, the server progressively matches the HTTP/2
-prior-knowledge preface. A complete match selects H2. A mismatch selects H1
-and replays every byte already consumed, including when the request line
-diverges early. This is not HTTP/1.1 `Upgrade: h2c` support.
+Cleartext connections are HTTP/1.1. The HTTP/2 prior-knowledge preface is
+rejected as an invalid HTTP/1 request, and `Upgrade: h2c` is ignored.
 
 HTTP/1.1 requests with duplicate or conflicting `Content-Length` fields, or
 with both `Content-Length` and `Transfer-Encoding`, are rejected with a parse
@@ -17,20 +16,17 @@ error before the service is invoked. This is stricter than upstream Hyper,
 which treats `Transfer-Encoding` as authoritative and closes the connection;
 the stricter rule prevents a peer from choosing a different framing.
 
-For TLS, the caller supplies a Rustls acceptor and server configuration. When
-both protocols are enabled, advertise `h2` and `http/1.1`. Negotiated `h2`
-selects H2; `http/1.1` or no ALPN selects H1 when H1 is compiled. Unknown or
-uncompiled protocol selections error. `serve_tls_connection` respects
-`http1_only()` and `http2_only()` builder restrictions: matching selections
-serve, and conflicts return an unsupported-protocol error. An H2-only builder
-rejects absent ALPN.
+For TLS, the caller supplies a Rustls acceptor and server configuration and
+advertises only `http/1.1`. `http/1.1` or no ALPN serves HTTP/1.1. A client
+that negotiates `h2` is refused with an unsupported-protocol error, and an
+unknown protocol returns an invalid-data error. `Builder::http1_only()`
+remains for callers written before HTTP/2 was removed; it changes nothing.
 
 ## Listener lifecycle
 
 `serve` and `serve_tls` own acceptance and executor-owned connection tasks,
 not process signals. The caller supplies a shutdown future. Shutdown stops
-accepting, cancels pending TLS handshakes and incomplete HTTP/2 setup,
-asks established drivers to drain,
+accepting, cancels pending TLS handshakes, asks established drivers to drain,
 and resolves after those drivers finish. Connection limits and an optional
 connection-error hook are available on the lifecycle builders.
 
@@ -41,11 +37,10 @@ Hyper timer needed by the header timeout. Add `on_connection_rejected` to
 observe streams closed at capacity. Transient listener accept errors are
 retried with a short backoff; fatal accept errors stop the loop.
 
-The setup deadline starts at acceptance. For cleartext it ends when protocol
-detection selects HTTP/1 or HTTP/2. For TLS it ends when the handshake
-completes for HTTP/1, or once the 24-byte client preface is consumed when ALPN
-selects HTTP/2. It does not limit an established response stream; HTTP/1 header
-reads keep their own timeout. Expiry closes the setup, reports
+The setup deadline starts at acceptance. For cleartext it ends when the peer
+sends its first byte. For TLS it ends when the handshake completes. It does not
+limit an established response stream; HTTP/1 header reads keep their own
+timeout. Expiry closes the setup, reports
 `io::ErrorKind::TimedOut` to the connection-error hook, and releases the
 admission slot. `setup_timeout` sets another deadline, and `None` leaves setup
 unbounded. Shutdown still cancels pending setup.

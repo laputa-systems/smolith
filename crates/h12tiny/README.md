@@ -1,8 +1,8 @@
 # h12tiny
 
 Tokio-free HTTP components for Rust applications: a futures-I/O HTTP/1.1 and
-HTTP/2 client, a blocking HTTP/1.1 client, an HTTP/1.1 and HTTP/2 server, body
-helpers, and a small optional router.
+HTTP/2 client, a blocking HTTP/1.1 client, an HTTP/1.1 server, body helpers,
+and a small optional router.
 
 ## Add it
 
@@ -50,8 +50,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 For the blocking client, enable `client-sync`; its `ResponseBody` implements
-`std::io::Read`. For a server, enable `server` and `http1` and/or `http2`;
-add `web` for the optional router. TLS client defaults and custom trust
+`std::io::Read`. For a server, enable `server` and `http1`; the server speaks
+HTTP/1.1 only. Add `web` for the optional router. TLS client defaults and custom trust
 settings are described in
 [TLS configuration](../../docs/h12tiny/tls.md).
 

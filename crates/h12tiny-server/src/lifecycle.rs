@@ -187,10 +187,9 @@ where
 ///
 /// The listener yields raw streams. Each accepted stream is handed to the
 /// supplied [`futures_rustls::TlsAcceptor`], and the negotiated ALPN protocol
-/// selects HTTP/2 (`h2`) or HTTP/1.1 through
-/// [`crate::conn::auto::Builder::serve_tls_connection`]. A missing ALPN
-/// protocol follows the builder's HTTP/1.1 policy; an unsupported or unknown
-/// protocol is reported through the connection-error hook.
+/// is checked by [`crate::conn::auto::Builder::serve_tls_connection`]. A
+/// missing ALPN protocol serves HTTP/1.1; `h2` and unknown protocols are
+/// reported through the connection-error hook.
 #[cfg(feature = "tls")]
 pub fn serve_tls<L, S>(
     listener: L,
@@ -250,9 +249,9 @@ impl<L, S> Serve<L, S> {
 
     /// Applies the Internet-facing listener preset.
     ///
-    /// Caps active connections at 1024, allows 10 s to select a cleartext
-    /// protocol, and closes a client that takes longer than 10 s to send
-    /// complete HTTP/1 headers.
+    /// Caps active connections at 1024, allows 10 s for a cleartext peer to
+    /// send its first byte, and closes a client that takes longer than 10 s to
+    /// send complete HTTP/1 headers.
     pub fn production(self) -> Self {
         self.with_bounds(ProductionBounds::default())
             .expect("production bounds are valid")
@@ -260,10 +259,11 @@ impl<L, S> Serve<L, S> {
             .expect("production setup deadline is nonzero")
     }
 
-    /// Bounds cleartext protocol detection, starting at acceptance.
+    /// Bounds the wait for a cleartext peer's first byte, starting at
+    /// acceptance.
     ///
-    /// The deadline ends when HTTP/1 or HTTP/2 is selected. It does not limit
-    /// an established response stream. `None` leaves detection unbounded. A
+    /// The deadline ends when the peer sends a byte. It does not limit an
+    /// established request or response. `None` leaves the wait unbounded. A
     /// zero duration is rejected.
     pub fn setup_timeout(mut self, timeout: impl Into<Option<Duration>>) -> io::Result<Self> {
         self.setup_timeout = checked_setup_timeout(timeout.into())?;
@@ -324,9 +324,8 @@ impl<L, S> TlsServe<L, S> {
     /// Applies the Internet-facing listener preset.
     ///
     /// Caps active handshakes and connections at 1024, allows 10 s to finish
-    /// the TLS handshake and (for ALPN `h2`) receive the HTTP/2 client preface,
-    /// and closes a client that takes longer than 10 s to send complete HTTP/1
-    /// headers.
+    /// the TLS handshake, and closes a client that takes longer than 10 s to
+    /// send complete HTTP/1 headers.
     pub fn production(self) -> Self {
         self.with_bounds(ProductionBounds::default())
             .expect("production bounds are valid")
@@ -336,10 +335,9 @@ impl<L, S> TlsServe<L, S> {
 
     /// Bounds TLS acceptance, starting when the raw stream is accepted.
     ///
-    /// The deadline ends when the handshake completes for HTTP/1, or once the
-    /// 24-byte HTTP/2 client preface is consumed when ALPN selects `h2`. It does
-    /// not limit an established response stream. `None` leaves acceptance
-    /// unbounded. A zero duration is rejected.
+    /// The deadline ends when the handshake completes. It does not limit an
+    /// established response stream. `None` leaves acceptance unbounded. A zero
+    /// duration is rejected.
     pub fn setup_timeout(mut self, timeout: impl Into<Option<Duration>>) -> io::Result<Self> {
         self.setup_timeout = checked_setup_timeout(timeout.into())?;
         self.builder.set_setup_timeout(self.setup_timeout);
@@ -379,16 +377,8 @@ fn configure_builder(
     mut builder: crate::conn::auto::Builder<BoxExecutor>,
     bounds: ProductionBounds,
 ) -> crate::conn::auto::Builder<BoxExecutor> {
-    #[cfg(feature = "http1")]
-    {
-        builder.http1().timer(AsyncIoTimer);
-        builder.http1().header_read_timeout(bounds.header_read_timeout);
-    }
-    #[cfg(feature = "http2")]
-    {
-        builder.http2().timer(AsyncIoTimer);
-    }
-    let _ = bounds;
+    builder.http1().timer(AsyncIoTimer);
+    builder.http1().header_read_timeout(bounds.header_read_timeout);
     builder
 }
 
@@ -405,9 +395,8 @@ where
     B::Data: Send + 'static,
     B::Error: Into<ConnectionError> + Send + 'static,
 {
-    /// Stops accepting when `shutdown` resolves, cancels incomplete HTTP/2
-    /// setup, then gracefully drains active connection drivers before this
-    /// future completes. If `drain_timeout` expires first, remaining
+    /// Stops accepting when `shutdown` resolves, then gracefully drains active
+    /// connection drivers before this future completes. If `drain_timeout` expires first, remaining
     /// connection futures are dropped and this returns `io::ErrorKind::TimedOut`.
     pub fn shutdown_on<F>(self, shutdown: F) -> impl Future<Output = io::Result<()>> + Send
     where
@@ -431,9 +420,8 @@ where
     B::Data: Send + 'static,
     B::Error: Into<ConnectionError> + Send + 'static,
 {
-    /// Stops accepting, cancels TLS handshakes and incomplete HTTP/2 setup,
-    /// then gracefully drains every established connection before this
-    /// future completes. If `drain_timeout` expires first, remaining
+    /// Stops accepting, cancels TLS handshakes, then gracefully drains every
+    /// established connection before this future completes. If `drain_timeout` expires first, remaining
     /// connection futures are dropped and this returns `io::ErrorKind::TimedOut`.
     pub fn shutdown_on<F>(self, shutdown: F) -> impl Future<Output = io::Result<()>> + Send
     where
@@ -664,11 +652,8 @@ where
                     let builder = server.builder.clone();
                     let service = server.service.clone();
                     let hook = server.on_connection_error.clone();
-                    let connection = Box::pin(
-                        builder
-                            .serve_connection(FuturesIo::new(stream), service)
-                            .into_owned(),
-                    );
+                    let connection =
+                        Box::pin(builder.serve_connection(FuturesIo::new(stream), service));
                     server.executor.execute(async move {
                         let shutdown = Box::pin(shutdown_rx);
                         let abort = Box::pin(abort_rx);
@@ -792,7 +777,7 @@ where
                                 )
                                 .await
                                 {
-                                    Either::Left((result, timer)) => result.map(|tls| (tls, Some(timer))),
+                                    Either::Left((result, _timer)) => result,
                                     Either::Right((_elapsed, handshake)) => {
                                         drop(handshake);
                                         Err(io::Error::new(
@@ -802,12 +787,12 @@ where
                                     }
                                 }
                             } else {
-                                handshake.await.map(|tls| (tls, None))
+                                handshake.await
                             }
                         };
                         let handshake = Box::pin(handshake);
                         let shutdown = Box::pin(shutdown_rx);
-                        let ((tls, setup_deadline), shutdown) = match future::select(handshake, shutdown).await {
+                        let (tls, shutdown) = match future::select(handshake, shutdown).await {
                             Either::Left((Ok(tls), shutdown)) => (tls, shutdown),
                             Either::Left((Err(error), _shutdown)) => {
                                 if let Some(hook) = hook {
@@ -823,12 +808,7 @@ where
                         };
 
                         let connection = match builder.serve_tls_connection(tls, service) {
-                            Ok(mut connection) => {
-                                if let Some(deadline) = setup_deadline {
-                                    connection.set_h2_setup_deadline(deadline);
-                                }
-                                Box::pin(connection)
-                            }
+                            Ok(connection) => Box::pin(connection),
                             Err(error) => {
                                 if let Some(hook) = hook {
                                     hook(error);
@@ -867,7 +847,7 @@ where
     }
 }
 
-#[cfg(all(test, feature = "http1"))]
+#[cfg(test)]
 mod tests {
     use super::{
         ActiveSet, ProductionBounds, drain_active, is_transient_accept_error, serve,
@@ -1062,7 +1042,6 @@ mod tests {
         assert!(active.is_empty());
     }
 
-    #[cfg(feature = "http1")]
     #[test]
     fn tcp_accept_loop_stops_and_drains_on_shutdown() {
         let (shutdown_tx, shutdown_rx) = oneshot::channel();

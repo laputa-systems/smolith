@@ -37,6 +37,10 @@ the measured paths.
 
 ## Method
 
+The HTTP/2 measurements below predate the removal of server HTTP/2 on
+2026-12-18. `interop-server` and `scripts/bench-matrix.sh` now serve and
+measure HTTP/1.1 only.
+
 ### End-to-end A/B
 
 `examples/interop-server` serves deterministic bodies and a repeated-header

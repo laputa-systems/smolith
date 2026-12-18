@@ -9,8 +9,8 @@ workspace checks below are the broader integration gates.
 - `cargo test --locked --workspace --all-features` runs unit, transport, lifecycle,
   web, and compatibility tests.
 - `scripts/check-features.sh` compiles the component/facade matrix, checks
-  required dependency absences, and exercises H1-only TLS and H2-only
-  cleartext defaults.
+  required dependency absences, and exercises H1-only TLS and the H2-only
+  client cleartext default.
 - `sh scripts/check-normal-dependencies.sh [cargo feature args]` checks only
   the enabled normal dependency graph; with no arguments it checks facade
   `full`. Dev and optional packages in Cargo.lock are not a policy failure.
@@ -33,8 +33,8 @@ workspace checks below are the broader integration gates.
 The concrete client, server, and web timeouts and size limits are listed in
 [limits](limits.md).
 
-The integration tests cover adversarial H1 framing, H2 lifecycle and
-cancellation, cleartext and TLS protocol selection, system-trust defaults and
+The integration tests cover adversarial H1 framing, client H2 lifecycle and
+cancellation against a Hyper HTTP/2 peer, cleartext and TLS protocol checks, system-trust defaults and
 refresh, distrusted-intermediate rejection, client compatibility,
 Unix listener lifecycle, raw upgrades, and WebSocket interop. Extend the
 nearest fixture when changing one of those contracts.

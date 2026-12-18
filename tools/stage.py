@@ -470,7 +470,7 @@ publish = false
         ),
         (
             "consumer-http2",
-            'h12tiny = { version = "0.9.0", registry = "staging", default-features = false, features = ["client", "server", "http2"] }\n',
+            'h12tiny = { version = "0.9.0", registry = "staging", default-features = false, features = ["client", "http2"] }\n',
             "pub fn touch() {\n    let _ = std::any::type_name::<h12tiny::client::Protocol>();\n    let _ = std::any::type_name::<h12tiny::client::Http2Settings>();\n}\n",
         ),
         (

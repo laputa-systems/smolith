@@ -1,9 +1,8 @@
 //! Shared deterministic service for the HTTP benchmark examples.
 //!
 //! Keep this module deliberately small and transport-agnostic: the
-//! `interop-server` exercises h12tiny's auto server layer, while
-//! `h2-reference-server` calls Hyper's H2 builder directly. Sharing this
-//! service makes their response body and application work identical.
+//! `interop-server` exercises h12tiny's server layer with the direct service,
+//! while `router-server` runs the same payloads through the router.
 
 use std::convert::Infallible;
 use std::future::{Ready, ready};

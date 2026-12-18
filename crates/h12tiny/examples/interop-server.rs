@@ -4,8 +4,8 @@
 //! The endpoint body is selected only by the path:
 //! `/0` is empty, `/1k` is 1 KiB, `/64k` is 64 KiB, and `/1m` is 1 MiB;
 //! `/headers` returns a larger repeated header set.  The TLS listener
-//! uses the committed localhost fixture and advertises both `h2` and
-//! `http/1.1` through ALPN.  This is intentionally a low-level example, not
+//! uses the committed localhost fixture and advertises `http/1.1`
+//! through ALPN.  This is intentionally a low-level example, not
 //! a general-purpose HTTP server or router.
 
 use std::env;
@@ -37,7 +37,7 @@ fn tls_config() -> rustls::ServerConfig {
         .with_no_client_auth()
         .with_single_cert(vec![certificate], key)
         .expect("the committed TLS fixture certificate and key must match");
-    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
     config
 }
 

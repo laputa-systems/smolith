@@ -21,7 +21,7 @@ Tokio-free Rust HTTP components: a futures-I/O client and server, a separate blo
 - The Hyper, H2, and fastwebsockets fork crates live under `crates/` and resolve through the workspace. See [verification](verification.md).
 - Pool keys use parsed scheme and authority; H1 is reserved exclusively, H2 is shared, and cross-origin coalescing is absent. See [clients](client.md).
 - Production async code is runtime-neutral and does not depend on Tokio. See [architecture](architecture.md).
-- Plaintext H2 selection uses the prior-knowledge preface, TLS uses ALPN, and h2c upgrade is unsupported. See [server](server.md).
+- The server speaks HTTP/1.1 only; HTTP/2 is client-side. See [server](server.md).
 - Router and body helpers stay protocol-neutral; application policy remains with the application. See [application layer](application.md).
 
 ## Topic map

@@ -3,15 +3,6 @@ Next: 34
 
 HTTP findings use the H12T prefix and stay in [docs/h12tiny/TODO.md](docs/h12tiny/TODO.md). Their numbers are unchanged.
 
-### SMOL-14 · P3 · h12tiny-server: an established HTTP/2 connection with no streams has no idle bound
-
-- **Area:** HTTP server lifecycle
-- **Where:** crates/h12tiny-server/src/lifecycle.rs (production), crates/h12tiny-server/src/conn/auto.rs (Builder::http2 configuration), docs/h12tiny/limits.md
-- **Problem:** A cleartext peer that sends the full HTTP/2 preface and then nothing was observed to retain the only connection slot beyond a 50 ms setup deadline, because the deadline ends after the preface. HTTP/1 has header_read_timeout, which production() sets to 10 s and which also bounds an idle keep-alive wait; HTTP/2 has no equivalent, and production() configures no HTTP/2 keep-alive interval or idle timeout. Hyper's server HTTP/2 builder exposes keep_alive_interval and keep_alive_timeout (crates/laputa-hyper-futures-lite/src/server/conn/http2.rs:231-243), but h12tiny-server's Http2Builder does not expose them (crates/h12tiny-server/src/conn/auto.rs:888-927) and production() sets neither. This is a missing idle bound rather than a setup deadline regression.
-- **Recommendation:** Decide the production bound for an HTTP/2 connection with no open streams (an idle timeout, or Hyper's HTTP/2 keep-alive interval and timeout, which use the timer `production()` already installs), expose it through h12tiny-server's Builder::http2, and record it in docs/h12tiny/limits.md. Acceptance: a regression test shows an idle HTTP/2 peer is closed under `production()` while a connection with an active stream is not; make test and make lint.
-- **Fix with:** lifecycle-concurrency
-- **Effort:** M
-
 ### SMOL-15 · P3 · Hyper FFI and capi are compiled but neither executed nor consumed
 
 - **Area:** Needs owner · Hyper FFI
@@ -72,15 +63,6 @@ HTTP findings use the H12T prefix and stay in [docs/h12tiny/TODO.md](docs/h12tin
 - **Where:** crates/laputa-h2-futures-lite/tests/h2-tests/tests/client_request.rs; crates/laputa-h2-futures-lite/src/client.rs
 - **Problem:** The inherited request_with_h1_version test is ignored and empty, so it does not establish the behavior of an HTTP/1-version request passed to the HTTP/2 client. The client docs (crates/laputa-h2-futures-lite/src/client.rs:430-442, "A note on HTTP versions") say a request with a version below 2.0 preserves HTTP/1.1 characteristics: host headers are permitted and `:authority` is not included.
 - **Recommendation:** Add a test that asserts the documented behavior for a request whose version is below 2.0, or revise the docs if a different behavior is intended.
-- **Fix with:** none
-- **Effort:** M
-
-### SMOL-23 · P3 · HTTP/2 server pending accepts after socket close lack coverage
-
-- **Area:** HTTP/2 server
-- **Where:** crates/laputa-h2-futures-lite/tests/h2-tests/tests/server.rs
-- **Problem:** The inherited accept_with_pending_connections_after_socket_close test is ignored and empty, leaving server behavior for pending connections after socket closure unguarded.
-- **Recommendation:** Determine the intended behavior and add a test covering pending accepts after socket closure.
 - **Fix with:** none
 - **Effort:** M
 

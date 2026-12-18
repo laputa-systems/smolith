@@ -13,7 +13,7 @@ The futures-I/O protocol crates own HTTP framing and protocol state.
 | `h12tiny-client-normalize` | Direct-origin URI, Host, and HTTP/1 target normalization | No transport or protocol framing |
 | `h12tiny-client-sync` | Blocking direct-origin HTTP/1.1 serialization and response framing | No futures, runtime, H2, pool (one opt-in idle connection), proxy, or upgrade |
 | `h12tiny-tls-system` | Operating-system TLS trust and refresh for both clients | No HTTP framing, pooling, or application policy |
-| `h12tiny-server` | H1/H2 connection selection, TLS ALPN dispatch, upgrades, and listener lifecycle | No client pool or router |
+| `h12tiny-server` | HTTP/1.1 connections, TLS ALPN check, upgrades, and listener lifecycle | No HTTP/2, client pool, or router |
 | `h12tiny-util` | Protocol-neutral bodies, bounded collection, streaming helpers, and optional JSON | No DNS, TCP, TLS, listeners, or routing |
 | `h12tiny-web` | Small router, extractors, response conversion, and optional web conveniences | No protocol implementation or client policy |
 | `h12tiny` | Feature-gated component reexports | No endpoint implementation |
@@ -74,7 +74,7 @@ not select it.
 
 ## Upstream-derived code
 
-The async client pool and server auto-selection adapt `hyper-util` 0.1.20 source.
+The async client pool adapts `hyper-util` 0.1.20 source.
 The protocol dependency is `laputa-hyper-futures-lite`. The source headers
 identify the upstream sections;
 connector and core I/O/runtime boundaries are rewritten for this workspace.
