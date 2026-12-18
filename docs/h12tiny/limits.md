@@ -34,6 +34,7 @@ stale retries, and 10 s DNS/TCP/TLS plus 30 s header deadlines.
 | Connect timeout | none | `crates/h12tiny-client-sync/src/lib.rs` | `Builder::connect_timeout`; zero is rejected, and DNS runs through `ToSocketAddrs` without preemption |
 | Request write plus response-header deadline | none | `crates/h12tiny-client-sync/src/lib.rs` | `Client::request_with_timeout`; not a whole-response deadline, zero is rejected |
 | Body read timeout | none | `crates/h12tiny-client-sync/src/lib.rs` | `ResponseBody::set_read_timeout`, applied per read; the platform rejects zero |
+| Idle connection | none (off) | `crates/h12tiny-client-sync/src/lib.rs` | `Builder::keep_alive`; one connection per client, dropped after the bound when the next request starts; zero is rejected |
 
 ## Body utilities (`h12tiny-util`)
 

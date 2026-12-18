@@ -82,6 +82,24 @@ slot once and let requests waiting for capacity retry their dial.
 Dropping the body closes the transport when no shutdown handle remains.
 There is no pool, proxy or redirect policy, protocol upgrade, or async runtime.
 
+The request line and headers are serialized into one buffer and written once.
+An in-memory body (`request`, `request_with_timeout`) that fits with them in
+16 KiB joins that write, so a small POST is one socket write and one TLS
+record. A larger body follows in one more write, and a `request_streaming`
+body is read only after its head is sent.
+
+`Builder::keep_alive(max_idle)` opts in to one idle connection per client,
+shared by its clones. The client then omits `Connection: close` and, once a
+response with `Content-Length`, chunked or no body has been read to its end,
+keeps the connection for later requests to the same origin. Any error, a
+close-delimited or HTTP/1.0 response, `Connection: close` from either side,
+a body dropped before its end, and expiry of `max_idle` (checked when the
+next request starts) drop it. A request that fails on a reused connection
+before any response byte is sent again on a fresh connection only if its
+extensions carry `Replayable`; a timeout or a streamed body is never
+retried, and any other request surfaces the error. With the option off,
+behavior and the `Connection: close` header are unchanged.
+
 `request_with_timeout` shares one deadline across socket writes and interim
 and final response headers, including socket operations inside Rustls.
 Connection setup has its separate `connect_timeout`; the dispatch deadline
