@@ -7,8 +7,17 @@ This is the single plan for this repository: all current and future work, and th
 - **Maintenance and consumer work; no standalone benchmark campaign queued.** Runtime and HTTP correctness, compatibility, release work and consumer fixes remain in scope.
 - **Twelve Dollar retired by owner direction (2026-12-09).** Drop the old HTTP benchmark campaign. M2, M3, M4, E1, O1 and C1 are no longer queued, and host availability does not reopen them. This is cancellation, not completed qualification or acceptance.
 - **Backlog:** [TODO.md](../TODO.md) retains the current findings. Consumer work includes SMOL-29 and SMOL-30 for ctrs and SMOL-31 for Stats. SMOL-32 still needs its recorded owner decision; retiring the benchmark does not choose a connection-reuse design.
-- **Next:** select a concrete library or consumer requirement from that backlog when requested. Do not replace Twelve Dollar with another benchmark campaign or revive its measurement, attribution, comparison or optimization sequence through a generic resume request.
+- **Protocol direction (owner, 2026-12-18):** HTTP/1.1 is the fleet transport and improves from consumer findings; HTTP/2 is maintenance only; HTTP/3 is unscheduled until a consumer needs it. See [Protocol direction](#protocol-direction).
+- **Next:** SMOL-31 (one write per request head, measured on the Stats agent). Otherwise select a concrete library or consumer requirement from that backlog when requested. Do not replace Twelve Dollar with another benchmark campaign or revive its measurement, attribution, comparison or optimization sequence through a generic resume request.
 - **Evidence:** preserve the benchmark implementation, tests and recorded results as historical material. The retirement changes neither library behavior nor its verification requirements.
+
+## Protocol direction
+
+Owner direction, 2026-12-18: optimize the protocols the fleet controls at both ends, and keep compatibility for the ones it does not. This adds no benchmark campaign; each change carries the measurement of the consumer it serves.
+
+- **HTTP/1.1 is the fleet transport.** Every fleet server built on h12tiny enables only `http1` (ctrs, bctl, the laputa mirror, the aincrad2 gateway). The clients use `h12tiny-client-sync` or `http1`: the Stuff registries, the Stats agent and producer, ctrs-image, yt, bt, slsk and Manganese. Improve it from consumer findings: SMOL-31 first (the request head reaches the socket in about 20 writes), then SMOL-32 (a connection per periodic request). Pooling, batching, zero-copy or multicore distribution each need a consumer that shows the cost.
+- **HTTP/2 is maintenance only.** Its one fleet consumer is XSH's `net` client (laputa-systems/xsh `crates/xsh-net` enables `http2` on h12tiny-client and the Hyper fork), which offers `h2` by ALPN to external HTTPS servers. Keep protocol correctness and security fixes. Do not refactor connection ownership or pursue scalability work (upstream hyperium/h2#531 and #917): the inherited connection-wide `Arc<Mutex<Inner>>` in `laputa-h2-futures-lite` stays until a consumer shows contention on it. No fleet server enables server-side HTTP/2.
+- **HTTP/3 is not scheduled.** It enters when a consumer needs what QUIC provides, such as lossy or mobile links or connection migration, and the transport is measured on that workload. Bulk transfer between fleet hosts favours TCP. The starting donors are Quinn, which has a smol runtime, and hyperium/h3; Graviola must be qualified for QUIC. Track QMux (draft-ietf-quic-qmux) and HTTP/3 over QMux without implementing a moving draft.
 
 ## Sequence
 
@@ -29,6 +38,6 @@ The [full former plan](https://github.com/laputa-systems/smolith/blob/afa03ae843
 - No ticket recorded: independently verify staged release consumption and controlled latency and memory baselines.
 - No ticket recorded: improve Hyper API documentation, examples and guides.
 - No ticket recorded: assess higher-level Hyper client, proxy helpers, automatic protocol selection and builder patterns for this fork's consumers.
-- No ticket recorded: assess HTTP/3 integration and QUIC abstraction for the fork.
+- No ticket recorded: HTTP/3 and QUIC, under the entry condition in [Protocol direction](#protocol-direction).
 - No ticket recorded: assess stable Hyper event and metrics observability.
 - No ticket recorded: decide whether `Serve::production()` needs a separate idle keep-alive bound.
