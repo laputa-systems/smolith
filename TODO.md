@@ -3,15 +3,6 @@ Next: 34
 
 HTTP findings use the H12T prefix and stay in [docs/h12tiny/TODO.md](docs/h12tiny/TODO.md). Their numbers are unchanged.
 
-### SMOL-33 · P3 · Release the response shutdown handle to h12tiny-client-sync 0.9 consumers
-
-- **Area:** HTTP client
-- **Where:** `crates/h12tiny-client-sync/src/lib.rs`; parked branch `backport/h12tiny-0.9-response-shutdown` (`448a24c`, based on the 0.9.0 release commit `a46e540`)
-- **Problem:** #12 added the shutdown-only handle for a blocking response body on main. ctrs uses the published h12tiny-client-sync 0.9.0, so a cancelled pull still waits out a stalled body read until the read deadline. The backport branch carries the same handle onto 0.9.0, but it has not been verified or published.
-- **Recommendation:** Either publish the backport as a 0.9 patch release or move ctrs to the next release that contains #12, then delete the branch.
-- **Fix with:** none
-- **Effort:** S
-
 ### SMOL-14 · P3 · h12tiny-server: an established HTTP/2 connection with no streams has no idle bound
 
 - **Area:** HTTP server lifecycle
@@ -131,12 +122,21 @@ HTTP findings use the H12T prefix and stay in [docs/h12tiny/TODO.md](docs/h12tin
 
 ### SMOL-32 · P3 · h12tiny-client-sync: no way to reuse a connection for periodic requests to one origin
 
-- **Area:** Needs owner · HTTP client connection reuse
+- **Area:** HTTP client connection reuse
 - **Where:** crates/h12tiny-client-sync/src/lib.rs (Client::send, write_request inserts Connection: close, ResponseBody owns the connection)
 - **Problem:** The client is deliberately pool-free and adds Connection: close to every request, so a caller that posts to one origin on a timer pays a TCP connect and, over HTTPS, a full TLS handshake with certificate verification for every request. The stats agent 0.9.0 (joshuarli/stats) uploads a few hundred bytes every 10 to 30 seconds from every host for as long as the host is up; traced over 150 s it opened 15 sockets for 15 uploads, and the handshake is more CPU and more bytes than the upload it carries on both the agent and the ingest server. The agent cannot work around this: it has no access to the connection after the response.
-- **Recommendation:** Owner decision: whether the blocking client gains an opt-in single idle connection per Client (kept only after a fully read, length-delimited response; dropped on any error, on Connection: close from the peer, and after an idle bound; a request that fails on a reused connection before any response byte is retried once on a fresh one only when the caller marks it replayable), or stays pool-free with TLS session resumption verified and documented as the supported way to make repeat requests cheap. Acceptance for the first: a loopback test serves three sequential requests on one accepted connection, a server that closes between requests is retried transparently for a replayable request and surfaced for others, and the default behaviour and its Connection: close are unchanged. Acceptance for the second: a test shows the second HTTPS request to one origin resuming the first session, and the crate docs say so.
-- **Fix with:** architect
+- **Recommendation:** Owner decision, 2026-12-18: the blocking client gains an opt-in single idle connection per Client. It keeps the connection only after a fully read, length-delimited response; it drops it on any error, on Connection: close from the peer, and after an idle bound. A request that fails on a reused connection before any response byte is retried once on a fresh connection, only when the caller marks it replayable. Acceptance: a loopback test serves three sequential requests on one accepted connection; a server that closes between requests is retried transparently for a replayable request and surfaced for others; the default behaviour and its Connection: close are unchanged. Then switch the stats agent to the opt-in.
+- **Fix with:** none
 - **Effort:** L
+
+### SMOL-33 · P3 · Release the response shutdown handle to h12tiny-client-sync 0.9 consumers
+
+- **Area:** HTTP client
+- **Where:** `crates/h12tiny-client-sync/src/lib.rs`; parked branch `backport/h12tiny-0.9-response-shutdown` (`448a24c`, based on the 0.9.0 release commit `a46e540`)
+- **Problem:** #12 added the shutdown-only handle for a blocking response body on main. ctrs uses the published h12tiny-client-sync 0.9.0, so a cancelled pull still waits out a stalled body read until the read deadline. The backport branch carries the same handle onto 0.9.0, but it has not been verified or published.
+- **Recommendation:** Either publish the backport as a 0.9 patch release or move ctrs to the next release that contains #12, then delete the branch.
+- **Fix with:** none
+- **Effort:** S
 
 ### SMOL-17 · P4 · Lint baseline: the Hyper fork inherits the upstream clippy restriction group and make lint reports about 2,400 diagnostics
 
