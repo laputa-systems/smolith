@@ -222,5 +222,3 @@ fn tls_builder_refuses_h2_alpn() {
         assert_eq!(error.downcast_ref::<std::io::Error>().unwrap().kind(), std::io::ErrorKind::Unsupported);
     });
 }
-
-

@@ -3,6 +3,7 @@
 test:
 	cargo test --workspace
 	cargo test -p h12tiny --all-features
+	cargo test -p h12tiny-server --all-features
 	cargo test -p h12tiny-client-hickory --all-features
 	cargo test -p laputa-hyper-futures-lite --features full --lib --tests
 
