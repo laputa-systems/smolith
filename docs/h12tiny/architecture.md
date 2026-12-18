@@ -11,7 +11,7 @@ The futures-I/O protocol crates own HTTP framing and protocol state.
 | `h12tiny-client` | Async DNS/TCP, TLS/ALPN, request normalization, H1/H2 handshakes, and per-origin pool | No server or routing code |
 | `h12tiny-client-hickory` | Opt-in Hickory DNS `Resolver` on the `async-io` reactor; unpublished: its `laputa-hickory-*` packages are on the Stuff registry `mycrates` only, and `make publish` uploads to crates.io first | No connector, pool, or system resolver configuration |
 | `h12tiny-client-normalize` | Direct-origin URI, Host, and HTTP/1 target normalization | No transport or protocol framing |
-| `h12tiny-client-sync` | Blocking direct-origin HTTP/1.1 serialization and response framing | No futures, runtime, H2, pool, proxy, or upgrade |
+| `h12tiny-client-sync` | Blocking direct-origin HTTP/1.1 serialization and response framing | No futures, runtime, H2, pool (one opt-in idle connection), proxy, or upgrade |
 | `h12tiny-tls-system` | Operating-system TLS trust and refresh for both clients | No HTTP framing, pooling, or application policy |
 | `h12tiny-server` | H1/H2 connection selection, TLS ALPN dispatch, upgrades, and listener lifecycle | No client pool or router |
 | `h12tiny-util` | Protocol-neutral bodies, bounded collection, streaming helpers, and optional JSON | No DNS, TCP, TLS, listeners, or routing |
