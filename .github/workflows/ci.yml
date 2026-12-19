@@ -29,7 +29,7 @@ jobs:
       - name: toolchain
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
-          toolchain: nightly-2026-09-15
+          toolchain: nightly-2026-11-09
           components: rust-src, clippy
       - uses: laputa-systems/buildlib/setup@v0.15.0
         with:
@@ -67,7 +67,7 @@ jobs:
       - name: toolchain
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
-          toolchain: nightly-2026-09-15
+          toolchain: nightly-2026-11-09
           components: rust-src, clippy
       - name: external consumer
         run: tests/consumer/check.sh
@@ -85,7 +85,7 @@ jobs:
       - name: toolchain
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
-          toolchain: nightly-2026-09-15
+          toolchain: nightly-2026-11-09
           components: rust-src, clippy
       - name: publish to staging and consume
         run: tools/stage.sh
@@ -105,7 +105,7 @@ jobs:
       - name: toolchain
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
-          toolchain: nightly-2026-09-15
+          toolchain: nightly-2026-11-09
           components: rust-src, clippy
           targets: x86_64-unknown-linux-musl
       - uses: laputa-systems/buildlib/setup@v0.15.0
@@ -134,7 +134,7 @@ jobs:
       - name: toolchain
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
-          toolchain: nightly-2026-09-15
+          toolchain: nightly-2026-11-09
           components: rust-src, clippy
       - uses: laputa-systems/buildlib/setup@v0.15.0
         with:
@@ -184,7 +184,7 @@ jobs:
       - name: toolchain
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
-          toolchain: nightly-2026-09-15
+          toolchain: nightly-2026-11-09
           components: rust-src, miri
       - name: setup
         run: cargo miri setup
@@ -202,7 +202,7 @@ jobs:
       - name: toolchain
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
-          toolchain: nightly-2026-09-15
+          toolchain: nightly-2026-11-09
           components: rust-src, clippy
       - name: close during force_push
         run: RUSTFLAGS='--cfg loom' cargo test --locked -p laputa-concurrent-queue --features loom --test loom close_during_force_push -- --test-threads=1
@@ -216,7 +216,7 @@ jobs:
       - name: toolchain
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
-          toolchain: nightly-2026-09-15
+          toolchain: nightly-2026-11-09
           components: rust-src, clippy
       - name: fork suites
         run: sh scripts/verify-protocols.sh
@@ -232,7 +232,7 @@ jobs:
       - name: toolchain
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
-          toolchain: nightly-2026-09-15
+          toolchain: nightly-2026-11-09
           components: rust-src
       - name: declared rust-version
         run: sh scripts/check-msrv.sh
