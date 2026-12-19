@@ -53,7 +53,7 @@ futures-io = "0.3"
 futures-util = { version = "0.3", features = ["sink"] }
 http-body-util = "0.1"
 laputa-protocol-test-support = { package = "laputa-protocol-test-support", path = "../laputa-protocol-test-support" }
-pretty_env_logger = "0.5"
+pretty_env_logger = "0.6"
 pin-project-lite = "0.2.4"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
