@@ -15,7 +15,7 @@ Hyper's runtime I/O traits and any required executor and timer adapters.
 See the [API documentation](https://docs.rs/laputa-hyper-futures-lite).
 
 For futures-I/O adapters, connection establishment, pooling, or listener
-lifecycle, use [h12tiny](../../README.md). Its [examples](../../examples/)
+lifecycle, use [h12tiny](../h12tiny/README.md). Its [examples](../h12tiny/examples/)
 exercise this fork with futures-I/O transports.
 The ported test harness runs with futures-I/O in the
 [fork gate](../../docs/h12tiny/verification.md).
