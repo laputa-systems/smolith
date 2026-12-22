@@ -165,6 +165,63 @@ impl Future for SmolSleep {
 
 impl Sleep for SmolSleep {}
 
+pub struct CloseTolerant<T>(T);
+
+impl<T> CloseTolerant<T> {
+    pub fn new(inner: T) -> Self {
+        Self(inner)
+    }
+}
+
+impl<T> futures_io::AsyncRead for CloseTolerant<T>
+where
+    T: futures_io::AsyncRead + Unpin,
+{
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut [u8],
+    ) -> Poll<std::io::Result<usize>> {
+        futures_io::AsyncRead::poll_read(Pin::new(&mut self.get_mut().0), cx, buf)
+    }
+}
+
+impl<T> futures_io::AsyncWrite for CloseTolerant<T>
+where
+    T: futures_io::AsyncWrite + Unpin,
+{
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        futures_io::AsyncWrite::poll_write(Pin::new(&mut self.get_mut().0), cx, buf)
+    }
+
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[std::io::IoSlice<'_>],
+    ) -> Poll<std::io::Result<usize>> {
+        futures_io::AsyncWrite::poll_write_vectored(Pin::new(&mut self.get_mut().0), cx, bufs)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        futures_io::AsyncWrite::poll_flush(Pin::new(&mut self.get_mut().0), cx)
+    }
+
+    fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        match futures_io::AsyncWrite::poll_close(Pin::new(&mut self.get_mut().0), cx) {
+            Poll::Ready(Err(error))
+                if error.kind() == std::io::ErrorKind::NotConnected =>
+            {
+                Poll::Ready(Ok(()))
+            }
+            result => result,
+        }
+    }
+}
+
 pub struct HyperIo<T> {
     inner: T,
 }
