@@ -23,7 +23,7 @@ pub use std::net::SocketAddr;
 
 mod io;
 #[allow(unused)]
-pub use io::{FuturesIo, HyperIo, SmolExecutor, SmolTimer};
+pub use io::{CloseTolerant, FuturesIo, HyperIo, SmolExecutor, SmolTimer};
 
 pub mod trailers;
 

@@ -122,7 +122,7 @@ fn body_test() {
     smol::block_on(async {
     init_tracing();
     let (server, client) = UnbufferedStream::new_pair();
-    let config = fixture::TestConfig::with_timeout(WRITE_DELAY * 2);
+    let config = fixture::TestConfig::new();
     fixture::run(server, client, config).await;
     });
 }

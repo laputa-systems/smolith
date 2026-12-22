@@ -17,13 +17,19 @@ pub struct TestConfig {
     pub chunk_timeout: Duration,
 }
 
-impl TestConfig {
-    pub fn with_timeout(chunk_timeout: Duration) -> Self {
+impl Default for TestConfig {
+    fn default() -> Self {
         Self {
             total_chunks: 16,
             chunk_size: 64 * 1024,
-            chunk_timeout,
+            chunk_timeout: Duration::from_secs(30),
         }
+    }
+}
+
+impl TestConfig {
+    pub fn new() -> Self {
+        Self::default()
     }
 }
 

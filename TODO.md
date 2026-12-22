@@ -75,15 +75,6 @@ HTTP findings use the H12T prefix and stay in [docs/h12tiny/TODO.md](docs/h12tin
 - **Fix with:** none
 - **Effort:** M
 
-### SMOL-28 · P3 · unbuffered_stream body_test fails under host load
-
-- **Area:** Hyper tests
-- **Where:** crates/laputa-hyper-futures-lite/tests/unbuffered_stream.rs (body_test), crates/laputa-hyper-futures-lite/tests/h1_server/fixture.rs:106
-- **Problem:** `sh scripts/verify-protocols.sh --suite hyper-tests` failed once with "Chunk timeout: chunk took longer than 200ms" while the host ran a Chromium build and a browser; the same suite passed on the immediate rerun and inside `make test`. The fixture bounds each chunk by wall time, so a busy scheduler fails a correct client.
-- **Recommendation:** Replace the 200 ms wall-clock bound with a deadline the test controls, or a bound large enough that only a lost wakeup trips it, and check it by running the suite under CPU contention. Acceptance: the suite passes 20 times in a row on a loaded host.
-- **Fix with:** test-audit
-- **Effort:** S
-
 ### SMOL-33 · P3 · Release the response shutdown handle to h12tiny-client-sync 0.9 consumers
 
 - **Area:** HTTP client

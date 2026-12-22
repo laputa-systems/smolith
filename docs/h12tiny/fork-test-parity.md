@@ -159,3 +159,4 @@ control-frame write is pending) the test passed 20 consecutive runs and the
 | 2026-10-31 | `FVP-13` | Linux x86_64, 32 cores | `sh scripts/verify-protocols.sh` | pass: H2 lib 446 passed/1 ignored, H2 flow 1, H2 inherited 227 passed/12 ignored, Hyper tests 309 passed/11 ignored, fastwebsockets 37, support 6 | 34 s |
 | 2026-10-31 | `FVP-13` | Linux x86_64, 32 cores | `sh scripts/verify-protocols.sh --check-ledger` | pass: statuses closed, 5 exclusions, every `--list` count matches | 2 s |
 | 2026-10-31 | `FVP-13` | Linux x86_64, 32 cores | `cargo test --locked --workspace --all-features` | pass | 16 s |
+| 2026-12-22 | `SMOL-28` | Linux x86_64, 4 vCPU, 4 CPU burners | `sh scripts/verify-protocols.sh --suite hyper-tests` ×20 | pass 20/20 (325 passed, 0 failed, 8 ignored each) | 19–29 s each |

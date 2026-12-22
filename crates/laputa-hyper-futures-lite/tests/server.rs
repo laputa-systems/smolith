@@ -20,7 +20,7 @@ use http::header::{HeaderMap, HeaderName, HeaderValue};
 use http_body_util::{combinators::BoxBody, BodyExt, Empty, Full, StreamBody};
 use hyper::rt::Timer;
 use hyper::rt::{Read as AsyncRead, Write as AsyncWrite};
-use support::{DuplexStream, FuturesIo, HyperIo, SmolExecutor, SmolTimer};
+use support::{CloseTolerant, DuplexStream, FuturesIo, HyperIo, SmolExecutor, SmolTimer};
 use smol::io::{AsyncReadExt, AsyncWriteExt};
 use smol::net::{TcpListener, TcpListener as TkTcpListener, TcpStream as TkTcpStream};
 
@@ -3310,7 +3310,7 @@ fn assert_ping_frame(buf: &[u8], len: usize) {
     assert_eq!(len, 17);
 }
 
-async fn write_pong_frame(conn: &mut TkTcpStream) {
+async fn write_pong_frame(conn: &mut (impl futures_io::AsyncWrite + Unpin)) {
     conn.write_all(&[
         0, 0, 8,   // len
         6,   // kind
@@ -3938,8 +3938,8 @@ fn connect(addr: &SocketAddr) -> TcpStream {
     req
 }
 
-async fn connect_async(addr: SocketAddr) -> TkTcpStream {
-    TkTcpStream::connect(addr).await.expect("connect_async")
+async fn connect_async(addr: SocketAddr) -> CloseTolerant<TkTcpStream> {
+    CloseTolerant::new(TkTcpStream::connect(addr).await.expect("connect_async"))
 }
 
 fn serve() -> Serve {
