@@ -54,6 +54,10 @@ pub(super) struct Stream {
     /// Frames pending for this stream being sent to the socket
     pub pending_send: buffer::Deque,
 
+    /// Which of the connection's stream ends given to the codec, counted from
+    /// one, was this stream's.
+    pub send_end: Option<u64>,
+
     /// Next node in the linked list of streams waiting for additional
     /// connection level capacity.
     pub next_pending_send_capacity: Option<store::Key>,
@@ -174,6 +178,7 @@ impl Stream {
             buffered_send_data: 0,
             send_task: None,
             pending_send: buffer::Deque::new(),
+            send_end: None,
             is_pending_send_capacity: false,
             next_pending_send_capacity: None,
             send_capacity_inc: false,

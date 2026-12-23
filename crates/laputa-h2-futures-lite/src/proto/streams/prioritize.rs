@@ -54,6 +54,11 @@ pub(super) struct Prioritize {
     /// What `DATA` frame is currently being sent in the codec.
     in_flight_data_frame: InFlightData,
 
+    /// How many stream ends the codec has taken, and how many of them were
+    /// among its output when the transport was last flushed.
+    ends_buffered: u64,
+    ends_flushed: u64,
+
     /// The maximum amount of bytes a stream should buffer.
     max_buffer_size: usize,
 }
@@ -100,6 +105,8 @@ impl Prioritize {
             flow,
             last_opened_id: StreamId::ZERO,
             in_flight_data_frame: InFlightData::Nothing,
+            ends_buffered: 0,
+            ends_flushed: 0,
             max_buffer_size: config.local_max_buffer_size,
         }
     }
@@ -566,7 +573,13 @@ impl Prioritize {
     where
         B: Buf,
     {
+        self.ends_flushed = self.ends_buffered;
         self.reclaim_frame(buffer, store, dst)
+    }
+
+    /// Whether the transport was flushed after taking the stream's last frame.
+    pub fn is_end_flushed(&self, stream: &Stream) -> bool {
+        stream.send_end.is_some_and(|end| end <= self.ends_flushed)
     }
 
     /// Tries to reclaim a pending data frame from the codec.
@@ -880,6 +893,16 @@ impl Prioritize {
             };
 
             tracing::trace!("pop_frame; frame={:?}", frame);
+
+            let is_end_stream = match &frame {
+                Frame::Data(frame) => frame.is_end_stream(),
+                Frame::Headers(frame) => frame.is_end_stream(),
+                _ => false,
+            };
+            if is_end_stream {
+                self.ends_buffered += 1;
+                stream.send_end = Some(self.ends_buffered);
+            }
 
             if cfg!(debug_assertions) && stream.state.is_idle() {
                 debug_assert!(stream.id > self.last_opened_id);
