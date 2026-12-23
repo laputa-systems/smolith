@@ -1240,6 +1240,14 @@ impl<B> StreamRef<B> {
         })
     }
 
+    pub fn is_end_flushed(&self) -> bool {
+        let mut me = self.opaque.inner.lock().unwrap();
+        let me = &mut *me;
+
+        let stream = me.store.resolve(self.opaque.key);
+        me.actions.send.is_end_flushed(&stream)
+    }
+
     pub fn send_reset(&mut self, reason: Reason) {
         let mut me = self.opaque.inner.lock().unwrap();
         let me = &mut *me;

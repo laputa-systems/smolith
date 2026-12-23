@@ -940,8 +940,10 @@ impl Recv {
             }
         }
 
-        // Notify the stream
-        stream.state.recv_reset(frame, stream.is_pending_send);
+        // Notify the stream. Frames that flow control holds back leave the
+        // stream out of the send queue, but the reset discards them as well.
+        let is_queued = stream.is_pending_send || !stream.is_closed();
+        stream.state.recv_reset(frame, is_queued);
 
         stream.notify_send();
         stream.notify_recv();

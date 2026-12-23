@@ -366,6 +366,22 @@ impl<B: Buf> SendStream<B> {
         self.inner.send_trailers(trailers).map_err(Into::into)
     }
 
+    /// Returns whether everything sent on this stream, up to its end, has been
+    /// written to the transport and the transport flushed.
+    ///
+    /// This is `false` until the stream is ended with `end_of_stream` or
+    /// trailers. After that it stays `false` while flow control, the send
+    /// buffer or the transport holds any of it back, and it can no longer
+    /// change once the stream was reset or the connection has ended: the answer
+    /// then says whether anything was discarded. A connection has nothing left
+    /// to send when this holds for each of its streams.
+    ///
+    /// Written is not received. No task is woken when the answer changes; ask
+    /// after polling the connection.
+    pub fn is_end_flushed(&self) -> bool {
+        self.inner.is_end_flushed()
+    }
+
     /// Resets the stream.
     ///
     /// This cancels the request / response exchange. If the response has not

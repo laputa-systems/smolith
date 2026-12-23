@@ -16,7 +16,7 @@ rows and do not inflate inherited counts.
 | h2 | flow-control futures regression | `tests/flow_control_futures.rs` | 1 | 1 | 0 | ported | `cargo test --manifest-path crates/laputa-h2-futures-lite/Cargo.toml --test flow_control_futures` | self |
 | h2 | h2-tests ping_pong | `tests/h2-tests/tests/ping_pong.rs` | 5 | 5 | 0 | ported | `cargo test -p h2-tests --test ping_pong` | - |
 | h2 | h2-tests codec_write | `tests/h2-tests/tests/codec_write.rs` | 4 | 4 | 0 | ported | `cargo test -p h2-tests --test codec_write` | - |
-| h2 | h2-tests flow_control | `tests/h2-tests/tests/flow_control.rs` | 53 | 53 | 0 | ported | `cargo test -p h2-tests --test flow_control` | - |
+| h2 | h2-tests flow_control | `tests/h2-tests/tests/flow_control.rs` | 56 | 56 | 0 | ported | `cargo test -p h2-tests --test flow_control` | - |
 | h2 | h2-tests stream_states | `tests/h2-tests/tests/stream_states.rs` | 36 | 36 | 0 | ported | `cargo test -p h2-tests --test stream_states` | - |
 | h2 | h2-tests server | `tests/h2-tests/tests/server.rs` | 46 | 46 | 0 | ported | `cargo test -p h2-tests --test server` | - |
 | h2 | h2-tests client_request | `tests/h2-tests/tests/client_request.rs` | 51 | 51 | 0 | ported | `cargo test -p h2-tests --test client_request` | - |

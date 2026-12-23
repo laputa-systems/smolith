@@ -3242,3 +3242,76 @@ fn poll_capacity_window_update_settings_race() {
     join(srv, h2).await;
     });
 }
+
+/// Queues a body of which the window lets five bytes out, for a server that has
+/// already answered in full and then goes on with `rest`. Returns the stream
+/// once the connection has ended.
+async fn send_past_the_window<F>(rest: impl FnOnce(mock::Handle) -> F) -> h2::SendStream<Bytes>
+where
+    F: std::future::Future<Output = ()>,
+{
+    let (io, mut srv) = mock::new();
+    let mut settings = frame::Settings::default();
+    settings.set_initial_window_size(Some(5));
+
+    let srv = async move {
+        srv.assert_client_handshake_with_settings(settings).await;
+        srv.recv_frame(frames::headers(1).request("POST", "https://example.com/"))
+            .await;
+        srv.recv_frame(frames::data(1, "hello")).await;
+        srv.send_frame(frames::headers(1).response(200).eos()).await;
+        // Let the client look at the stream first.
+        idle_ms(50).await;
+        rest(srv).await;
+    };
+
+    let h2 = async move {
+        let (mut client, mut h2) = client::handshake(io).await.unwrap();
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("https://example.com/")
+            .body(())
+            .unwrap();
+        let (response, mut stream) = client.send_request(request, false).unwrap();
+        assert!(!stream.is_end_flushed());
+        stream.send_data("hello world".into(), true).unwrap();
+        h2.drive(response).await.unwrap();
+        assert!(!stream.is_end_flushed());
+        h2.await.unwrap();
+        stream
+    };
+    join(srv, h2).await.1
+}
+
+#[test]
+fn end_is_flushed_once_the_window_lets_it_out() {
+    h2_support::run(async {
+        let stream = send_past_the_window(|mut srv| async move {
+            srv.send_frame(frames::window_update(1, 6)).await;
+            srv.recv_frame(frames::data(1, " world").eos()).await;
+        })
+        .await;
+        assert!(stream.is_end_flushed());
+    });
+}
+
+#[test]
+fn end_is_not_flushed_when_the_connection_ends_first() {
+    h2_support::run(async {
+        let stream = send_past_the_window(|_srv| async {}).await;
+        assert!(!stream.is_end_flushed());
+    });
+}
+
+#[test]
+fn reset_of_data_held_back_by_the_window_is_reported() {
+    h2_support::run(async {
+        let mut stream = send_past_the_window(|mut srv| async move {
+            srv.send_frame(frames::reset(1).cancel()).await;
+        })
+        .await;
+        assert!(!stream.is_end_flushed());
+        let reason = stream.poll_reset(&mut std::task::Context::from_waker(std::task::Waker::noop()));
+        assert!(matches!(reason, std::task::Poll::Ready(Ok(Reason::CANCEL))));
+    });
+}

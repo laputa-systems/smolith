@@ -358,6 +358,10 @@ impl Send {
         self.prioritize.buffer_pending(buffer, store, counts, dst)
     }
 
+    pub fn is_end_flushed(&self, stream: &Stream) -> bool {
+        self.prioritize.is_end_flushed(stream)
+    }
+
     pub fn reclaim_written_frame<T, B>(
         &mut self,
         buffer: &mut Buffer<Frame<B>>,
