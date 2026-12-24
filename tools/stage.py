@@ -458,10 +458,12 @@ publish = false
 
 [dependencies]
 """
+    # A dry run stages the bumped version, so this follows the tree.
+    http = OWNED_VERSIONS["h12tiny"]
     cases = (
         (
             "consumer-http1",
-            'h12tiny = { version = "0.9.0", registry = "staging", default-features = false, features = ["client", "server", "http1"] }\n',
+            f'h12tiny = {{ version = "{http}", registry = "staging", default-features = false, features = ["client", "server", "http1"] }}\n',
             "pub fn touch() {\n"
             "    let _builder: fn(h12tiny::runtime::BoxExecutor) -> h12tiny::client::Builder =\n"
             "        h12tiny::client::Client::<()>::builder;\n"
@@ -470,27 +472,27 @@ publish = false
         ),
         (
             "consumer-http2",
-            'h12tiny = { version = "0.9.0", registry = "staging", default-features = false, features = ["client", "http2"] }\n',
+            f'h12tiny = {{ version = "{http}", registry = "staging", default-features = false, features = ["client", "http2"] }}\n',
             "pub fn touch() {\n    let _ = std::any::type_name::<h12tiny::client::Protocol>();\n    let _ = std::any::type_name::<h12tiny::client::Http2Settings>();\n}\n",
         ),
         (
             "consumer-tls",
-            'h12tiny = { version = "0.9.0", registry = "staging", default-features = false, features = ["client", "http1", "tls"] }\n',
+            f'h12tiny = {{ version = "{http}", registry = "staging", default-features = false, features = ["client", "http1", "tls"] }}\n',
             "pub fn touch() {\n    let _ = h12tiny::client::ClientTlsConfigBuilder::new;\n}\n",
         ),
         (
             "consumer-blocking",
-            'h12tiny = { version = "0.9.0", registry = "staging", default-features = false, features = ["client-sync"] }\n',
+            f'h12tiny = {{ version = "{http}", registry = "staging", default-features = false, features = ["client-sync"] }}\n',
             "pub fn touch() {\n    let _ = h12tiny::client_sync::Client::new;\n}\n",
         ),
         (
             "consumer-web",
-            'h12tiny = { version = "0.9.0", registry = "staging", default-features = false, features = ["web", "websocket"] }\n',
+            f'h12tiny = {{ version = "{http}", registry = "staging", default-features = false, features = ["web", "websocket"] }}\n',
             "pub fn touch() {\n    let _ = std::any::type_name::<h12tiny::web::Router<()>>();\n    let _ = std::any::type_name::<h12tiny::web::WebSocketFrame<'_>>();\n}\n",
         ),
         (
             "consumer-normalize",
-            'h12tiny-client-normalize = { version = "0.9.0", registry = "staging" }\n',
+            f'h12tiny-client-normalize = {{ version = "{http}", registry = "staging" }}\n',
             "pub fn touch() {\n    let _ = std::any::type_name::<h12tiny_client_normalize::Origin>();\n}\n",
         ),
     )
