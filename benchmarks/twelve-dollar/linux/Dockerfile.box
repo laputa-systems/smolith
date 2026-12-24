@@ -2,7 +2,7 @@ FROM ghcr.io/joshuarli/musl-toolchain@sha256:701a7cf586e604f6aa45f157f1c4686659d
 
 FROM ghcr.io/joshuarli/musl-toolchain@sha256:701a7cf586e604f6aa45f157f1c4686659dff39124ccba0b5de92f9dbc9f648a AS nginx
 ADD --checksum=sha256:720a05ea4b6dbac75d19bb8fd9540e5083a429f0023aeb2bb08f19f97a1eb8dd https://mirror.17166969.xyz/current/alpine/keys/stuff-078fd572.rsa.pub /etc/apk/keys/stuff-078fd572.rsa.pub
-RUN apk add --no-cache --repository=https://mirror.17166969.xyz/current/alpine/v3.24/main --repository=https://mirror.17166969.xyz/current/alpine/v3.24/community aws-lc-dev=5.0.0-r3 linux-headers make pcre2-dev zlib-dev
+RUN apk add --no-cache --repository=https://mirror.17166969.xyz/current/alpine/v3.24/main --repository=https://mirror.17166969.xyz/current/alpine/v3.24/community aws-lc=5.0.0-r3 aws-lc-dev=5.0.0-r3 linux-headers make pcre2-dev zlib-dev
 ADD --checksum=sha256:f867314ada32e717b949930859656c48a72dc6657aec598db58af2f98a40e1c1 https://nginx.org/download/nginx-1.30.8.tar.gz /nginx.tar.gz
 WORKDIR /src
 RUN tar -xf /nginx.tar.gz --strip-components=1 \
