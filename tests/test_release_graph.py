@@ -72,14 +72,14 @@ leaf = { package = "laputa-leaf", version = "0.2.0", path = "crates/leaf" }
 smol = { package = "laputa-smol", version = "0.2.0", path = "crates/smol" }
 bytes = "1.12.1"
 h12tiny-core = { version = "0.9.0", path = "crates/h12tiny-core", default-features = false }
-h2 = { package = "laputa-h2-futures-lite", version = "=0.4.20-beta.2", path = "crates/fork", default-features = false }
+h2 = { package = "laputa-h2-futures-lite", version = "=0.4.20-beta.3", path = "crates/fork", default-features = false }
 ''')
         upstream = self.root / "UPSTREAM.toml"
         upstream.write_text(upstream.read_text() + '''
 [components.h2]
 family = "protocol"
 package = "laputa-h2-futures-lite"
-version = "0.4.20-beta.2"
+version = "0.4.20-beta.3"
 upstream_name = "h2"
 upstream_version = "0.4.20"
 ''')
@@ -101,7 +101,7 @@ smol = { workspace = true }
 ''')
         self.write("crates/fork/Cargo.toml", '''[package]
 name = "laputa-h2-futures-lite"
-version = "0.4.20-beta.2"
+version = "0.4.20-beta.3"
 [dependencies]
 leaf = { workspace = true }
 [build-dependencies]
@@ -187,14 +187,14 @@ leaf = { package = "laputa-leaf", version = "0.2.0", path = "crates/leaf" }
 smol = { package = "laputa-smol", version = "0.2.0", path = "crates/smol" }
 bytes = "1.12.1"
 h12tiny = { version = "0.9.0", path = "crates/h12tiny", default-features = false }
-h2 = { package = "laputa-h2-futures-lite", version = "=0.4.20-beta.2", path = "crates/fork", default-features = false }
+h2 = { package = "laputa-h2-futures-lite", version = "=0.4.20-beta.3", path = "crates/fork", default-features = false }
 ''')
         upstream = self.root / "UPSTREAM.toml"
         upstream.write_text(upstream.read_text() + '''
 [components.h2]
 family = "protocol"
 package = "laputa-h2-futures-lite"
-version = "0.4.20-beta.2"
+version = "0.4.20-beta.3"
 upstream_name = "h2"
 upstream_version = "0.4.20"
 ''')
@@ -207,7 +207,7 @@ h2 = { workspace = true }
 ''')
         self.write("crates/fork/Cargo.toml", '''[package]
 name = "laputa-h2-futures-lite"
-version = "0.4.20-beta.2"
+version = "0.4.20-beta.3"
 ''')
         self.write("examples/app/Cargo.toml", '''[package]
 name = "app"
@@ -233,13 +233,13 @@ bytes = "1.12.1"
         root_text = (copy / "Cargo.toml").read_text()
         self.assertIn('version = "0.3.0"', root_text)
         self.assertIn('bytes = "1.12.1"', root_text)
-        self.assertIn('version = "=0.4.20-beta.2"', root_text)
+        self.assertIn('version = "=0.4.20-beta.3"', root_text)
         self.assertIn('version = "0.10.0"', root_text)
         self.assertNotIn('version = "0.9.0"', root_text)
         self.assertIn('version = "0.10.0"', (copy / "crates/h12tiny/Cargo.toml").read_text())
-        self.assertIn('version = "0.4.20-beta.2"', (copy / "crates/fork/Cargo.toml").read_text())
+        self.assertIn('version = "0.4.20-beta.3"', (copy / "crates/fork/Cargo.toml").read_text())
         self.assertIn('version = "0.3.0"', (copy / "UPSTREAM.toml").read_text())
-        self.assertIn('version = "0.4.20-beta.2"', (copy / "UPSTREAM.toml").read_text())
+        self.assertIn('version = "0.4.20-beta.3"', (copy / "UPSTREAM.toml").read_text())
         example = (copy / "examples/app/Cargo.toml").read_text()
         self.assertIn('version = "0.10.0"', example)
         self.assertIn('version = "0.3.0"', example)
@@ -248,8 +248,8 @@ bytes = "1.12.1"
 
     def test_a_newer_registry_version_does_not_satisfy_the_intended_version(self):
         from inventory import exact_version_present
-        self.assertFalse(exact_version_present("0.4.20-beta.2", ["9.9.9", "0.4.21"]))
-        self.assertTrue(exact_version_present("0.4.20-beta.2", ["0.4.20-beta.2"]))
+        self.assertFalse(exact_version_present("0.4.20-beta.3", ["9.9.9", "0.4.21"]))
+        self.assertTrue(exact_version_present("0.4.20-beta.3", ["0.4.20-beta.3"]))
 
 
 if __name__ == "__main__":

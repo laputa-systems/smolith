@@ -147,7 +147,7 @@ def self_check():
             "dependencies": {
                 "h2": {
                     "package": "laputa-h2-futures-lite",
-                    "version": "=0.4.20-beta.2",
+                    "version": "=0.4.20-beta.3",
                     "path": "crates/laputa-h2-futures-lite",
                 },
                 "bytes": "1.12.1",
@@ -159,7 +159,7 @@ def self_check():
             "h2": {
                 "family": "protocol",
                 "package": "laputa-h2-futures-lite",
-                "version": "0.4.20-beta.2",
+                "version": "0.4.20-beta.3",
                 "upstream_name": "h2",
                 "upstream_version": "0.4.20",
             },
@@ -172,7 +172,7 @@ def self_check():
         }
     }
     protocol_version, protocol_components = validate_release(protocol_cargo, protocol_upstream)
-    if protocol_version != "0.1.0" or protocol_components["h2"]["version"] != "0.4.20-beta.2":
+    if protocol_version != "0.1.0" or protocol_components["h2"]["version"] != "0.4.20-beta.3":
         raise ValueError("protocol identity fixture did not round-trip")
     missing_runtime_upstream = {
         "components": {
