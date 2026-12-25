@@ -2002,6 +2002,8 @@ mod conn {
         let rt = support::runtime();
 
         let (tx1, rx1) = oneshot::channel();
+        let (first_read, wait_for_first) = std::sync::mpsc::channel();
+        let (second_sent, wait_for_second) = std::sync::mpsc::channel();
 
         thread::spawn(move || {
             let mut sock = server.accept().unwrap().0;
@@ -2010,6 +2012,8 @@ mod conn {
                 .unwrap();
             let mut buf = [0; 4096];
             let _ = sock.read(&mut buf).expect("read 1");
+            first_read.send(()).unwrap();
+            wait_for_second.recv().unwrap();
             sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
                 .unwrap();
 
@@ -2030,6 +2034,7 @@ mod conn {
             assert_eq!(res.status(), hyper::StatusCode::OK);
             concat(res)
         });
+        wait_for_first.recv().unwrap();
 
         // pipelined request will hit NotReady, and thus should return an Error::Cancel
         let req = Request::builder()
@@ -2041,6 +2046,7 @@ mod conn {
             assert!(err.is_canceled(), "err not canceled, {:?}", err);
             Ok::<_, ()>(())
         });
+        second_sent.send(()).unwrap();
 
         let rx = rx1.expect("thread panicked");
         let rx = rx.then(|_| SmolTimer.sleep(Duration::from_millis(200)));
