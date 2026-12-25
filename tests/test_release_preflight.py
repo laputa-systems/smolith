@@ -3,11 +3,13 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "bump_minor_release.sh"
+VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
 
 
 class PublicRegistryPreflight(unittest.TestCase):
@@ -208,7 +210,7 @@ esac
             capture_output=True,
             text=True,
         )
-        self.assertEqual(version.stdout.strip(), "0.3.0")
+        self.assertEqual(version.stdout.strip(), VERSION)
         self.assertTrue((checkout / "tools" / "__pycache__").is_dir())
         status = subprocess.run(
             ["git", "status", "--porcelain=v1"],
@@ -412,7 +414,7 @@ esac
             text=True,
             env=self.env,
         )
-        self.assertEqual(version.stdout.strip(), "0.3.0")
+        self.assertEqual(version.stdout.strip(), VERSION)
         for line in cargo_log.read_text().splitlines():
             if line.startswith("publish "):
                 self.assertNotIn("--registry crates-io", line)
@@ -488,7 +490,7 @@ exit 0
             text=True,
             env=self.env,
         )
-        self.assertEqual(version.stdout.strip(), "0.3.0")
+        self.assertEqual(version.stdout.strip(), VERSION)
 
     def test_private_publication_stops_when_the_exact_public_version_is_missing(self):
         cargo_log = Path(self.temp.name) / "cargo-argv"
