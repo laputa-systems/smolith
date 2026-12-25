@@ -259,7 +259,7 @@ impl<T, U> Receiver<T, U> {
         self.close();
         // A send that started before close may still be publishing its envelope.
         // Keep the receiver alive until all such envelopes have been canceled.
-        while futures_core::ready!(self.poll_recv(cx)).is_some() {}
+        while futures_core::ready!(Pin::new(&mut self.inner).poll_next(cx)).is_some() {}
         Poll::Ready(())
     }
 
@@ -516,6 +516,24 @@ mod tests {
             (true, Some(_)) => (),
             e => panic!("expected Error::Cancel(_), found {:?}", e),
         }
+        });
+    }
+
+    #[cfg(all(feature = "http1", not(miri)))]
+    #[test]
+    fn poll_close_returns_queued_requests_as_canceled() {
+        crate::test_support::block_on(async {
+        let (mut tx, mut rx) = channel::<Custom, ()>();
+        let promise = tx.try_send(Custom(43)).unwrap();
+
+        std::future::poll_fn(|cx| rx.poll_close(cx)).await;
+
+        let err = promise
+            .await
+            .expect("fulfilled")
+            .expect_err("promise should error");
+        assert!(err.error.is_canceled(), "expected a canceled error, found {:?}", err.error);
+        assert!(matches!(err.message, Some(Custom(43))), "the request was not returned");
         });
     }
 
