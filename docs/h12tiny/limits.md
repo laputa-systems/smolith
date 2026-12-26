@@ -31,10 +31,13 @@ stale retries, and 10 s DNS/TCP/TLS plus 30 s header deadlines.
 | Response head bytes | 64 KiB | `crates/h12tiny-client-sync/src/lib.rs` | Fixed; not configurable |
 | Chunk line bytes | 8 KiB | `crates/h12tiny-client-sync/src/lib.rs` | Fixed; not configurable |
 | Trailer section bytes | 64 KiB | `crates/h12tiny-client-sync/src/lib.rs` | Fixed; not configurable |
-| Connect timeout | none | `crates/h12tiny-client-sync/src/lib.rs` | `Builder::connect_timeout`; zero is rejected, and DNS runs through `ToSocketAddrs` without preemption |
+| Connect timeout | none | `crates/h12tiny-client-sync/src/lib.rs` | `Builder::connect_timeout`; zero is rejected, and DNS runs synchronously through `ToSocketAddrs` or a custom `Resolver` without preemption; a proxy tunnel's CONNECT exchange and TLS handshake share it |
 | Request write plus response-header deadline | none | `crates/h12tiny-client-sync/src/lib.rs` | `Client::request_with_timeout`; not a whole-response deadline, zero is rejected |
 | Body read timeout | none | `crates/h12tiny-client-sync/src/lib.rs` | `ResponseBody::set_read_timeout`, applied per read; the platform rejects zero |
 | Idle connection | none (off) | `crates/h12tiny-client-sync/src/lib.rs` | `Builder::keep_alive`; one connection per client, dropped after the bound when the next request starts; zero is rejected |
+| Chunked request read buffer | 16 KiB | `crates/h12tiny-client-sync/src/lib.rs` | Fixed; each read becomes one chunk |
+| Compressed response input pull | 16 KiB | `crates/h12tiny-client-sync/src/lib.rs` | Fixed; `decode` feature only |
+| Proxy CONNECT response head | 64 KiB | `crates/h12tiny-client-sync/src/lib.rs` | Fixed; shares the response-head limit |
 
 ## Body utilities (`h12tiny-util`)
 

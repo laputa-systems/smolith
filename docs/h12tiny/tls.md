@@ -76,8 +76,10 @@ consults the OS when verification runs instead of maintaining a PEM snapshot.
 Managed system-trust configurations disable TLS 1.2 and TLS 1.3 session
 resumption, including configurations with a client identity. Every new
 connection runs certificate verification against current trust. Established
-pooled connections keep serving. Explicit-root and caller-supplied Rustls
-configurations retain the caller's resumption policy.
+pooled connections keep serving. Configurations with public-key pins or
+disabled verification also disable resumption. Explicit-root configurations
+without pins and caller-supplied Rustls configurations retain the caller's
+resumption policy.
 
 `Client::new()` and `Connector::new()` load lazily so their constructors
 stay infallible: the first handshake reports an unusable store as a TLS
@@ -107,6 +109,46 @@ including a caller-built TLS configuration. `Protocol::Http2Only` requires h2
 from the configured offerings rather than replacing them. Selecting
 `Protocol::Auto` removes the HTTP/1.1 restriction; other custom ALPN
 offerings remain explicit caller policy.
+
+## Explicit roots, identities, and pinning
+
+`h12tiny-tls-system` owns the generic file-backed TLS policy shared by both
+clients, so callers do not parse PEM or write custom verifiers:
+
+- `root_store_from_pem_file(path)` and `root_store_from_pem_directory(path)`
+  load explicit CA roots. Every path must be a regular file (symlinks and
+  non-regular files are rejected) containing only PEM `CERTIFICATE` blocks
+  that parse as trust anchors; unreadable, empty, malformed, or
+  non-certificate input fails closed. System roots are never consulted or
+  merged. `SystemClientConfigBuilder` and both client TLS
+  builders expose `root_certificates_from_pem_file` and
+  `root_certificates_from_pem_directory`.
+- `client_identity_from_pem_files(certificate_chain, private_key)` loads a
+  PEM certificate chain and exactly one PKCS#8, PKCS#1 RSA, or SEC1 EC private
+  key. `private_key` defaults to the certificate file for combined PEM files.
+  Encrypted, missing, malformed, or ambiguous material fails closed. Both
+  client TLS builders expose `client_auth_from_pem_files`.
+- `SpkiPin` represents a SHA-256 SubjectPublicKeyInfo pin. It can be built
+  from a raw digest, from one strict `sha256//<base64>` value whose decoded
+  digest is 32 bytes, from SubjectPublicKeyInfo DER, or from a public-key file
+  containing a PEM `PUBLIC KEY`, `RSA PUBLIC KEY`, or `CERTIFICATE` block, or
+  DER SubjectPublicKeyInfo. `certificate_spki_sha256` computes the digest of a
+  certificate leaf. A pin list is an any-of set: `pinned_public_keys(...)` on
+  the builders fails closed on an empty list, verifies pins after chain
+  validation when verification is on, verifies pins alone when verification is
+  off, and disables session resumption so every new connection checks the
+  presented key. A mismatch fails the handshake with
+  `PIN_MISMATCH_MESSAGE`; `is_pin_mismatch` classifies the Rustls error and the
+  blocking client reports `ErrorKind::Pin`.
+- `danger_no_certificate_verification()` is the explicit dangerous opt-in for
+  callers that must turn certificate chain and hostname verification off. It
+  still uses the provider's TLS signature checks, still enforces configured
+  pins, never consults system or explicit roots, and disables session
+  resumption. `ClientTrustSource::VerificationDisabled` reports it from
+  `build_with_trust_source()`.
+
+HTTPS SNI, certificate hostname verification, and IP-literal SAN verification
+use the request URI host, never a caller-supplied `Host` header.
 
 ## Distrusted intermediates
 

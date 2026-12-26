@@ -486,6 +486,16 @@ publish = false
             "pub fn touch() {\n    let _ = h12tiny::client_sync::Client::new;\n}\n",
         ),
         (
+            "consumer-blocking-tls-decode",
+            f'h12tiny = {{ version = "{http}", registry = "staging", default-features = false, features = ["client-sync", "tls", "decode"] }}\n',
+            "pub fn touch() {\n"
+            "    let _ = h12tiny::client_sync::Proxy::http(\"127.0.0.1\", 8080);\n"
+            "    let _ = h12tiny::client_sync::ClientTlsConfigBuilder::new;\n"
+            "    let _ = h12tiny::client_sync::SpkiPin::from_sha256_digest;\n"
+            "    let _ = std::any::type_name::<h12tiny::client_sync::SystemTrustError>();\n"
+            "}\n",
+        ),
+        (
             "consumer-web",
             f'h12tiny = {{ version = "{http}", registry = "staging", default-features = false, features = ["web", "websocket"] }}\n',
             "pub fn touch() {\n    let _ = std::any::type_name::<h12tiny::web::Router<()>>();\n    let _ = std::any::type_name::<h12tiny::web::WebSocketFrame<'_>>();\n}\n",

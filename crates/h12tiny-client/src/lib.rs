@@ -32,7 +32,11 @@ use h12tiny_core::runtime::{AsyncIoTimer, BoxExecutor, BoxSendFuture};
 #[cfg(feature = "tls")]
 pub use connect::ClientTlsConfigBuilder;
 #[cfg(feature = "tls")]
-pub use h12tiny_tls_system::{ClientTrustSource, SystemTrustSource};
+pub use h12tiny_tls_system::{
+    ClientTrustSource, PlatformChainFailure, SpkiPin, SystemTrustError, SystemTrustErrorKind,
+    SystemTrustSource, certificate_spki_sha256, client_identity_from_pem_files, is_pin_mismatch,
+    root_store_from_pem_directory, root_store_from_pem_file,
+};
 pub use connect::{
     Connected, ConnectionIo, Connector, ConnectorBuilder, DialError, DialFuture, Dialer,
     ResolveFuture, Resolver, SystemResolver, TcpConnected, TcpConnectionIo, TcpDialFuture,

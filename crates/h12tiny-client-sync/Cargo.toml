@@ -10,6 +10,7 @@ repository = "https://github.com/laputa-systems/smolith"
 [features]
 default = []
 tls = ["dep:rustls", "dep:rustls-graviola", "dep:rustls-webpki", "dep:h12tiny-tls-system"]
+decode = ["dep:zlib-rs"]
 
 [dependencies]
 h12tiny-client-normalize = { workspace = true }
@@ -18,3 +19,4 @@ rustls = { workspace = true, optional = true }
 rustls-graviola = { workspace = true, optional = true }
 rustls-webpki = { workspace = true, optional = true }
 h12tiny-tls-system = { workspace = true, optional = true }
+zlib-rs = { workspace = true, optional = true }

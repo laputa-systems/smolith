@@ -9,7 +9,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use h12tiny::client_sync::{
-    Client, ClientTlsConfigBuilder, ClientTrustSource, ErrorKind,
+    Client, ClientTlsConfigBuilder, ClientTrustSource, ErrorKind, SpkiPin,
+    certificate_spki_sha256,
 };
 use http::Request;
 
@@ -189,6 +190,148 @@ fn trusted_system_root_accepted() {
         1,
     );
     assert_eq!(get(address.port()).unwrap(), 200);
+}
+
+#[test]
+fn system_trust_with_pins_matches_and_rejects() {
+    if isolated("system_trust_with_pins_matches_and_rejects") {
+        return;
+    }
+    let chain = tls_system::p384_chain();
+    let dir = tls_system::TempDir::new();
+    let bundle = tls_system::write_bundle(dir.path(), "bundle.pem", &[&chain.root_pem]);
+    tls_system::set_bundle_file(&bundle);
+
+    let matching = SpkiPin::from_sha256_digest(
+        certificate_spki_sha256(&chain.server_der).expect("leaf SPKI digests"),
+    );
+    let config = ClientTlsConfigBuilder::new()
+        .pinned_public_keys([matching.clone()])
+        .unwrap()
+        .build()
+        .unwrap();
+    let client = Client::builder().tls_config(config).build();
+    let address = serve_chain(
+        vec![
+            chain.server_der.clone(),
+            chain.intermediate_der.clone(),
+            chain.issuing_der.clone(),
+        ],
+        chain.server_key_der.clone(),
+        1,
+    );
+    let request = Request::builder()
+        .uri(format!("https://localhost:{}/", address.port()))
+        .body(Vec::new())
+        .unwrap();
+    let response = client
+        .request_with_timeout(request, Some(Duration::from_secs(5)))
+        .unwrap();
+    assert_eq!(response.status(), 200);
+
+    let other = tls_system::p384_chain();
+    let mismatched = SpkiPin::from_sha256_digest(
+        certificate_spki_sha256(&other.server_der).expect("other leaf SPKI digests"),
+    );
+    let config = ClientTlsConfigBuilder::new()
+        .pinned_public_keys([mismatched])
+        .unwrap()
+        .build()
+        .unwrap();
+    let client = Client::builder().tls_config(config).build();
+    let address = serve_chain(
+        vec![
+            chain.server_der.clone(),
+            chain.intermediate_der.clone(),
+            chain.issuing_der.clone(),
+        ],
+        chain.server_key_der.clone(),
+        1,
+    );
+    let request = Request::builder()
+        .uri(format!("https://localhost:{}/", address.port()))
+        .body(Vec::new())
+        .unwrap();
+    let error = client
+        .request_with_timeout(request, Some(Duration::from_secs(5)))
+        .expect_err("a mismatched system-trust pin must fail closed");
+    assert_eq!(error.kind(), ErrorKind::Pin);
+    assert!(error.is_pin_mismatch());
+}
+
+#[test]
+fn pins_and_disabled_verification_disable_resumption() {
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+
+    let chain = tls_system::p384_chain();
+    let provider = Arc::new(rustls_graviola::default_provider());
+    let mut server = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![
+                CertificateDer::from(chain.server_der.clone()),
+                CertificateDer::from(chain.intermediate_der.clone()),
+                CertificateDer::from(chain.issuing_der.clone()),
+            ],
+            PrivateKeyDer::try_from(chain.server_key_der.clone()).unwrap(),
+        )
+        .unwrap();
+    server.session_storage = rustls::server::ServerSessionMemoryCache::new(32);
+    let server = Arc::new(server);
+
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(CertificateDer::from(chain.root_der.clone())).unwrap();
+    let explicit = Arc::new(
+        ClientTlsConfigBuilder::new()
+            .root_certificates(roots.clone())
+            .build()
+            .unwrap(),
+    );
+    assert_eq!(
+        handshake_kind(explicit.clone(), server.clone()).unwrap(),
+        rustls::HandshakeKind::Full
+    );
+    assert_eq!(
+        handshake_kind(explicit, server.clone()).unwrap(),
+        rustls::HandshakeKind::Resumed
+    );
+
+    let pin = SpkiPin::from_sha256_digest(
+        certificate_spki_sha256(&chain.server_der).expect("leaf SPKI digests"),
+    );
+    let pinned = Arc::new(
+        ClientTlsConfigBuilder::new()
+            .root_certificates(roots)
+            .pinned_public_keys([pin])
+            .unwrap()
+            .build()
+            .unwrap(),
+    );
+    assert_eq!(
+        handshake_kind(pinned.clone(), server.clone()).unwrap(),
+        rustls::HandshakeKind::Full
+    );
+    assert_eq!(
+        handshake_kind(pinned, server.clone()).unwrap(),
+        rustls::HandshakeKind::Full
+    );
+
+    let disabled = Arc::new(
+        ClientTlsConfigBuilder::new()
+            .danger_no_certificate_verification()
+            .build()
+            .unwrap(),
+    );
+    assert_eq!(
+        handshake_kind(disabled.clone(), server.clone()).unwrap(),
+        rustls::HandshakeKind::Full
+    );
+    assert_eq!(
+        handshake_kind(disabled, server).unwrap(),
+        rustls::HandshakeKind::Full
+    );
 }
 
 #[test]

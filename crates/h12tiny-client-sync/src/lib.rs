@@ -3,20 +3,25 @@
 //! `h12tiny-client-sync` is deliberately independent of the futures-I/O
 //! client. It uses only `std::net` and, with the optional `tls` feature,
 //! synchronous Rustls. There is no HTTP/2 negotiation, executor, connection
-//! pool, proxy policy, redirect policy, or background driver. A client may
-//! opt in to one idle connection with [`Builder::keep_alive`].
+//! pool, automatic proxy policy, redirect policy, or background driver. A
+//! client may opt in to one idle connection with [`Builder::keep_alive`], an
+//! explicit HTTP proxy with [`Builder::proxy`], a custom resolver with
+//! [`Builder::resolver`], chunked streaming uploads with
+//! [`Client::request_streaming_chunked`], and with the `decode` feature
+//! transparent response decoding with [`Builder::decode_content`].
 //!
 //! Requests use absolute `http` or `https` URIs to select their peer. Before
 //! bytes are written, the shared direct-origin normalization boundary derives
 //! the authority, synthesizes `Host` when requested, and writes an HTTP/1.1
-//! origin-form target. Responses own their blocking body reader; dropping a
-//! body closes its connection unless that option is on and the response was read
-//! to the end of its length-delimited body.
+//! origin-form target, or an absolute-form target for a plain `http` origin
+//! sent through an explicit proxy. Responses own their blocking body reader;
+//! dropping a body closes its connection unless keep-alive is on and the
+//! response was read to the end of its length-delimited body.
 
 use std::error::Error as StdError;
 use std::fmt;
 use std::io::{self, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -24,8 +29,13 @@ use std::time::{Duration, Instant};
 use h12tiny_client_normalize::{
     extract_origin, normalize_http1_request, Error as NormalizeError, Origin,
 };
-use http::header::{CONNECTION, CONTENT_LENGTH, TRANSFER_ENCODING};
+use http::header::{
+    CONNECTION, CONTENT_LENGTH, PROXY_AUTHORIZATION, TRANSFER_ENCODING,
+};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode, Version};
+
+#[cfg(feature = "decode")]
+use zlib_rs::{Inflate, InflateFlush, Status as InflateStatus};
 
 /// The `http` crate whose `Request`/`Response` types form this client's API,
 /// reexported so callers build requests with the exact version in use here.
@@ -42,9 +52,81 @@ pub struct Client {
     connect_timeout: Option<Duration>,
     set_host: bool,
     keep_alive: Option<KeepAlive>,
+    resolver: Arc<dyn Resolver>,
+    proxy: Option<Proxy>,
+    decode_content: bool,
     #[cfg(feature = "tls")]
     tls: std::sync::Arc<rustls::ClientConfig>,
 }
+
+/// Resolves a host and port into candidate socket addresses.
+///
+/// Candidates are tried in order, each bounded by [`Builder::connect_timeout`]
+/// when configured. A closure with the same signature implements this trait.
+pub trait Resolver: Send + Sync {
+    fn resolve(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>>;
+}
+
+impl<F> Resolver for F
+where
+    F: Fn(&str, u16) -> io::Result<Vec<SocketAddr>> + Send + Sync,
+{
+    fn resolve(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+        self(host, port)
+    }
+}
+
+/// Platform name resolution through `ToSocketAddrs`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SystemResolver;
+
+impl Resolver for SystemResolver {
+    fn resolve(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+        (host, port).to_socket_addrs().map(Iterator::collect)
+    }
+}
+
+/// An HTTP proxy endpoint for one client.
+///
+/// Policy such as configuration keys, environment fallbacks, and bypass
+/// matching stays with the caller. Plain `http` origins are sent in
+/// absolute-form to the proxy; `https` origins open a `CONNECT` tunnel and
+/// then negotiate TLS and ALPN with the origin. `Proxy-Authorization` is only
+/// sent to the proxy and never to an origin.
+#[derive(Clone, Debug)]
+pub struct Proxy {
+    host: String,
+    port: u16,
+    authorization: Option<HeaderValue>,
+}
+
+impl Proxy {
+    /// Targets an HTTP proxy at `host` and `port`.
+    pub fn http(host: impl Into<String>, port: u16) -> Self {
+        Self {
+            host: host.into(),
+            port,
+            authorization: None,
+        }
+    }
+
+    /// Supplies the proxy `Authorization` credential value.
+    pub fn authorization(mut self, value: HeaderValue) -> Self {
+        self.authorization = Some(value);
+        self
+    }
+}
+
+/// Status and headers returned by a proxy that rejected a CONNECT tunnel.
+#[derive(Clone, Debug)]
+pub struct ProxyResponse {
+    pub status: StatusCode,
+    pub headers: HeaderMap,
+}
+
+/// Maximum compressed bytes read from a response body per pull.
+#[cfg(feature = "decode")]
+const MAX_DECODE_INPUT_BYTES: usize = 16 * 1024;
 
 /// Marks a buffered request as safe to send a second time.
 ///
@@ -157,6 +239,55 @@ impl Client {
         self.send(parts, content_length, &[], body, timeout, false)
     }
 
+    /// Sends one request whose body is streamed with chunked transfer encoding.
+    ///
+    /// The body is read once while it is written, so no length is known in
+    /// advance and large uploads are never held in memory. A request carrying
+    /// `Content-Length` is rejected, and a caller-supplied `Transfer-Encoding`
+    /// must be exactly `chunked`. A reader error fails the request with
+    /// [`ErrorKind::SendRequest`]; a reader timeout reports
+    /// [`ErrorKind::Timeout`]. The body is consumed once, so the request is
+    /// never replayed. `timeout` bounds the request write plus response-header
+    /// read, as in [`Self::request_with_timeout`]; a blocking body reader is
+    /// not preempted and must bound its own reads.
+    pub fn request_streaming_chunked<R: Read>(
+        &self,
+        request: Request<R>,
+        timeout: Option<Duration>,
+    ) -> Result<Response<ResponseBody>, Error> {
+        let (parts, mut body) = request.into_parts();
+        if parts.headers.contains_key(CONTENT_LENGTH) {
+            return Err(Error::with_source(
+                ErrorKind::SendRequest,
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "chunked request cannot carry Content-Length",
+                ),
+            ));
+        }
+        if parts.headers.contains_key(TRANSFER_ENCODING) {
+            let transfer_encodings = parts
+                .headers
+                .get_all(TRANSFER_ENCODING)
+                .iter()
+                .flat_map(|value| value.as_bytes().split(|byte| *byte == b','))
+                .map(trim_ows)
+                .collect::<Vec<_>>();
+            if transfer_encodings.len() != 1
+                || !transfer_encodings[0].eq_ignore_ascii_case(b"chunked")
+            {
+                return Err(Error::with_source(
+                    ErrorKind::SendRequest,
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "chunked request Transfer-Encoding must be chunked",
+                    ),
+                ));
+            }
+        }
+        self.send_chunked(parts, &mut body, timeout)
+    }
+
     fn send(
         &self,
         parts: http::request::Parts,
@@ -184,9 +315,26 @@ impl Client {
             Error::with_source(kind, error)
         })?;
         normalize_http1_request(&mut request, self.set_host);
+        let proxied_http = self.proxy.is_some()
+            && origin.scheme().as_str() == "http"
+            && !is_connect;
+        if proxied_http {
+            let absolute = absolute_form_uri(&origin, request.uri())?;
+            *request.uri_mut() = absolute;
+        }
 
         let head_request = request.method() == Method::HEAD;
         let mut parts = request.into_parts().0;
+        parts.headers.remove(PROXY_AUTHORIZATION);
+        if proxied_http {
+            if let Some(authorization) = self
+                .proxy
+                .as_ref()
+                .and_then(|proxy| proxy.authorization.clone())
+            {
+                parts.headers.insert(PROXY_AUTHORIZATION, authorization);
+            }
+        }
         let keep_alive = self
             .keep_alive
             .as_ref()
@@ -216,7 +364,15 @@ impl Client {
                 &mut body,
                 self.keep_alive.is_none(),
             )
-            .and_then(|()| read_response(attempt, head_request, is_connect, reuse.clone()));
+            .and_then(|()| {
+                read_response(
+                    attempt,
+                    head_request,
+                    is_connect,
+                    reuse.clone(),
+                    self.decode_content,
+                )
+            });
             match result {
                 Err(error) if reused && replayable && error.before_response && !error.is_timeout() => {
                     reused = false;
@@ -238,9 +394,15 @@ impl Client {
             .to_owned();
         let scheme = uri.scheme_str().unwrap_or_default();
         match scheme {
-            "http" => connect_tcp(&host, uri.port_u16().unwrap_or(80), self.connect_timeout)
-                .map(Connection::Tcp)
-                .map_err(|error| Error::from_io(ErrorKind::Connect, error)),
+            "http" => {
+                let (host, port) = match &self.proxy {
+                    Some(proxy) => (strip_brackets(&proxy.host).to_owned(), proxy.port),
+                    None => (host, uri.port_u16().unwrap_or(80)),
+                };
+                self.connect_tcp(&host, port)
+                    .map(Connection::Tcp)
+                    .map_err(|error| Error::from_io(ErrorKind::Connect, error))
+            }
             "https" => self.connect_tls(host, uri.port_u16().unwrap_or(443)),
             other => Err(Error::with_source(
                 ErrorKind::UnsupportedScheme,
@@ -252,12 +414,54 @@ impl Client {
         }
     }
 
+    fn connect_tcp(&self, host: &str, port: u16) -> io::Result<TcpStream> {
+        let addresses = self.resolver.resolve(host, port)?;
+        if addresses.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("resolver returned no addresses for {host}:{port}"),
+            ));
+        }
+        let mut last_error = None;
+        for address in addresses {
+            let result = match self.connect_timeout {
+                Some(timeout) => TcpStream::connect_timeout(&address, timeout),
+                None => TcpStream::connect(address),
+            };
+            match result {
+                Ok(stream) => return Ok(stream),
+                Err(error) => last_error = Some(error),
+            }
+        }
+        Err(last_error.unwrap_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "could not resolve the direct-origin host to a socket address",
+            )
+        }))
+    }
+
     #[cfg(feature = "tls")]
     fn connect_tls(&self, host: String, port: u16) -> Result<Connection, Error> {
-        let mut stream = connect_tcp(&host, port, self.connect_timeout)
-            .map_err(|error| Error::from_io(ErrorKind::Connect, error))?;
-        let deadline = DispatchDeadline::start(self.connect_timeout)
-            .map_err(|error| Error::from_io(ErrorKind::Tls, error))?;
+        let (mut stream, deadline) = match &self.proxy {
+            Some(proxy) => {
+                let mut stream = self
+                    .connect_tcp(strip_brackets(&proxy.host), proxy.port)
+                    .map_err(|error| Error::from_io(ErrorKind::Connect, error))?;
+                let deadline = DispatchDeadline::start(self.connect_timeout)
+                    .map_err(|error| Error::from_io(ErrorKind::Proxy, error))?;
+                stream = self.open_proxy_tunnel(stream, &host, port, proxy, deadline)?;
+                (stream, deadline)
+            }
+            None => {
+                let stream = self
+                    .connect_tcp(&host, port)
+                    .map_err(|error| Error::from_io(ErrorKind::Connect, error))?;
+                let deadline = DispatchDeadline::start(self.connect_timeout)
+                    .map_err(|error| Error::from_io(ErrorKind::Tls, error))?;
+                (stream, deadline)
+            }
+        };
         let server_name = rustls::pki_types::ServerName::try_from(host.clone())
             .map_err(|_| Error::with_source(ErrorKind::Tls, InvalidServerName(host.clone())))?;
         let mut session = rustls::ClientConnection::new(self.tls.clone(), server_name)
@@ -270,7 +474,11 @@ impl Client {
                 header: &mut header,
             };
             if let Err(cause) = session.complete_io(&mut socket) {
-                let mut error = Error::from_io(ErrorKind::Tls, cause);
+                let mut error = if error_is_pin_mismatch(&cause) {
+                    Error::with_source(ErrorKind::Pin, cause)
+                } else {
+                    Error::from_io(ErrorKind::Tls, cause)
+                };
                 if socket.header.is_empty() {
                     error.first_record = Some(header);
                 }
@@ -296,9 +504,147 @@ impl Client {
         Ok(Connection::Tls(Box::new(rustls::StreamOwned::new(session, stream))))
     }
 
+    #[cfg(feature = "tls")]
+    fn open_proxy_tunnel(
+        &self,
+        stream: TcpStream,
+        host: &str,
+        port: u16,
+        proxy: &Proxy,
+        deadline: DispatchDeadline,
+    ) -> Result<TcpStream, Error> {
+        let authority = if host.contains(':') {
+            format!("[{host}]:{port}")
+        } else {
+            format!("{host}:{port}")
+        };
+        let mut request = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n").into_bytes();
+        if let Some(authorization) = &proxy.authorization {
+            request.extend_from_slice(b"Proxy-Authorization: ");
+            request.extend_from_slice(authorization.as_bytes());
+            request.extend_from_slice(b"\r\n");
+        }
+        request.extend_from_slice(b"\r\n");
+        let mut connection = DispatchConnection {
+            connection: Connection::Tcp(stream),
+            deadline,
+        };
+        connection
+            .write_all(&request)
+            .and_then(|()| connection.flush())
+            .map_err(|error| Error::from_io(ErrorKind::Proxy, error))?;
+        let mut buffered = Vec::new();
+        loop {
+            let end = read_response_head(&mut connection, &mut buffered)
+                .map_err(|error| remap_proxy_error(error))?;
+            let head = buffered.drain(..end).collect::<Vec<_>>();
+            buffered.drain(..4);
+            let (status, _, headers) = parse_response_head(&head).map_err(remap_proxy_error)?;
+            if status.is_informational() && status != StatusCode::SWITCHING_PROTOCOLS {
+                continue;
+            }
+            if status.is_success() {
+                if !buffered.is_empty() {
+                    return Err(Error::with_source(
+                        ErrorKind::Proxy,
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "proxy sent unexpected data after CONNECT",
+                        ),
+                    ));
+                }
+                let connection = connection.finish().map_err(remap_proxy_error)?;
+                return match connection {
+                    Connection::Tcp(stream) => Ok(stream),
+                    #[cfg(feature = "tls")]
+                    Connection::Tls(_) => Err(Error::new(ErrorKind::Proxy)),
+                };
+            }
+            return Err(Error::proxy_rejected(status, headers));
+        }
+    }
+
     #[cfg(not(feature = "tls"))]
     fn connect_tls(&self, _: String, _: u16) -> Result<Connection, Error> {
         Err(Error::new(ErrorKind::TlsUnavailable))
+    }
+
+    fn send_chunked<R: Read>(
+        &self,
+        parts: http::request::Parts,
+        body: &mut R,
+        timeout: Option<Duration>,
+    ) -> Result<Response<ResponseBody>, Error> {
+        if matches!(timeout, Some(timeout) if timeout.is_zero()) {
+            return Err(Error::new(ErrorKind::InvalidTimeout));
+        }
+        let mut request = Request::from_parts(parts, ());
+        let is_connect = request.method() == Method::CONNECT;
+        match request.version() {
+            Version::HTTP_10 | Version::HTTP_11 => {}
+            _ => return Err(Error::new(ErrorKind::UnsupportedVersion)),
+        }
+        let origin = extract_origin(request.uri_mut(), is_connect).map_err(|error| {
+            let kind = match error {
+                NormalizeError::AbsoluteUriRequired => ErrorKind::AbsoluteUriRequired,
+                NormalizeError::InvalidPort => ErrorKind::InvalidPort,
+            };
+            Error::with_source(kind, error)
+        })?;
+        normalize_http1_request(&mut request, self.set_host);
+        let proxied_http = self.proxy.is_some()
+            && origin.scheme().as_str() == "http"
+            && !is_connect;
+        if proxied_http {
+            let absolute = absolute_form_uri(&origin, request.uri())?;
+            *request.uri_mut() = absolute;
+        }
+        let head_request = request.method() == Method::HEAD;
+        let mut parts = request.into_parts().0;
+        parts.headers.remove(PROXY_AUTHORIZATION);
+        if proxied_http {
+            if let Some(authorization) = self
+                .proxy
+                .as_ref()
+                .and_then(|proxy| proxy.authorization.clone())
+            {
+                parts.headers.insert(PROXY_AUTHORIZATION, authorization);
+            }
+        }
+        let keep_alive = self
+            .keep_alive
+            .as_ref()
+            .filter(|_| !has_close_token(&parts.headers));
+        let idle = keep_alive.and_then(|keep_alive| keep_alive.slot.take(&origin, keep_alive.max_idle));
+        let reuse = keep_alive.map(|keep_alive| Reuse {
+            slot: keep_alive.slot.clone(),
+            origin: origin.clone(),
+        });
+        let connection = match idle {
+            Some(connection) => connection,
+            None => self.connect(&origin)?,
+        };
+        let deadline = DispatchDeadline::start(timeout)
+            .map_err(|error| Error::from_io(ErrorKind::SendRequest, error))?;
+        let mut attempt = DispatchConnection {
+            connection,
+            deadline,
+        };
+        write_request_chunked(
+            &mut attempt,
+            &mut parts,
+            body,
+            self.keep_alive.is_none(),
+        )
+        .and_then(|()| {
+            read_response(
+                attempt,
+                head_request,
+                is_connect,
+                reuse,
+                self.decode_content,
+            )
+        })
     }
 }
 
@@ -320,16 +666,56 @@ impl Builder {
                 connect_timeout: None,
                 set_host: true,
                 keep_alive: None,
+                resolver: Arc::new(SystemResolver),
+                proxy: None,
+                decode_content: false,
                 #[cfg(feature = "tls")]
                 tls: std::sync::Arc::new(default_tls_config()),
             },
         }
     }
 
+    /// Replaces platform name resolution with a caller-supplied resolver.
+    ///
+    /// The resolver receives the connection host without IPv6 brackets and
+    /// the port, and returns candidate addresses in preference order. The
+    /// same resolver serves origin and proxy host lookups.
+    pub fn resolver(mut self, resolver: Arc<dyn Resolver>) -> Self {
+        self.client.resolver = resolver;
+        self
+    }
+
+    /// Routes this client's connections through an HTTP proxy.
+    ///
+    /// `http` origins use absolute-form request targets sent to the proxy;
+    /// `https` origins open a `CONNECT` tunnel and then negotiate TLS and
+    /// ALPN with the origin. Policy such as proxy configuration, environment
+    /// fallbacks, and bypass matching stays with the caller.
+    pub fn proxy(mut self, proxy: Proxy) -> Self {
+        self.client.proxy = Some(proxy);
+        self
+    }
+
+    /// Transparently decodes gzip and deflate response bodies.
+    ///
+    /// Off by default, leaving response bodies raw. When enabled, responses
+    /// whose single `Content-Encoding` is `gzip`, `x-gzip`, or `deflate` are
+    /// decoded as they stream; unsupported encodings fail the response with
+    /// [`ErrorKind::UnsupportedContentEncoding`]. Decoded responses omit
+    /// `Content-Encoding` and `Content-Length`. Corrupt, truncated, or
+    /// trailing-data compressed streams fail the body read instead of
+    /// reporting a clean end of stream.
+    #[cfg(feature = "decode")]
+    pub fn decode_content(mut self, enabled: bool) -> Self {
+        self.client.decode_content = enabled;
+        self
+    }
+
     /// Bounds each TCP candidate connection and the TLS handshake after DNS
-    /// resolution. `ToSocketAddrs` is synchronous and cannot be preempted.
-    /// A zero duration is rejected because it expires before any connection
-    /// attempt can start.
+    /// resolution. Resolution is synchronous and cannot be preempted. For a
+    /// proxy tunnel the same bound covers the proxy CONNECT exchange and the
+    /// TLS handshake. A zero duration is rejected because it expires before
+    /// any connection attempt can start.
     pub fn connect_timeout(mut self, timeout: Duration) -> Result<Self, Error> {
         if timeout.is_zero() {
             return Err(Error::new(ErrorKind::InvalidTimeout));
@@ -386,7 +772,11 @@ impl Builder {
 }
 
 #[cfg(feature = "tls")]
-pub use h12tiny_tls_system::{ClientTrustSource, PlatformChainFailure, SystemTrustSource};
+pub use h12tiny_tls_system::{
+    ClientTrustSource, PlatformChainFailure, SpkiPin, SystemTrustError, SystemTrustErrorKind,
+    SystemTrustSource, certificate_spki_sha256, client_identity_from_pem_files, is_pin_mismatch,
+    root_store_from_pem_directory, root_store_from_pem_file,
+};
 
 /// Rustls configuration builder for the blocking HTTP/1.1 client.
 ///
@@ -427,6 +817,33 @@ impl ClientTlsConfigBuilder {
     pub fn root_certificates(mut self, roots: rustls::RootCertStore) -> Self {
         self.inner = self.inner.root_certificates(roots);
         self
+    }
+
+    /// Replaces system trust with roots loaded from one PEM file.
+    ///
+    /// Loading fails closed on unreadable, empty, malformed, or
+    /// non-certificate input and never merges system roots.
+    pub fn root_certificates_from_pem_file(
+        self,
+        path: &std::path::Path,
+    ) -> Result<Self, SystemTrustError> {
+        self.inner
+            .root_certificates_from_pem_file(path)
+            .map(|inner| Self { inner })
+    }
+
+    /// Replaces system trust with roots loaded from PEM files in one
+    /// directory.
+    ///
+    /// Loading fails closed on unreadable, empty, malformed, or
+    /// non-certificate input and never merges system roots.
+    pub fn root_certificates_from_pem_directory(
+        self,
+        path: &std::path::Path,
+    ) -> Result<Self, SystemTrustError> {
+        self.inner
+            .root_certificates_from_pem_directory(path)
+            .map(|inner| Self { inner })
     }
 
     /// Adds one trust anchor to the store under construction.
@@ -474,6 +891,43 @@ impl ClientTlsConfigBuilder {
         self
     }
 
+    /// Loads a client certificate chain and private key from PEM files.
+    ///
+    /// `private_key` defaults to the certificate file when `None`. Loading
+    /// fails closed on unreadable, empty, malformed, encrypted, or ambiguous
+    /// input.
+    pub fn client_auth_from_pem_files(
+        self,
+        certificate_chain: &std::path::Path,
+        private_key: Option<&std::path::Path>,
+    ) -> Result<Self, SystemTrustError> {
+        self.inner
+            .client_auth_from_pem_files(certificate_chain, private_key)
+            .map(|inner| Self { inner })
+    }
+
+    /// Requires the server leaf public key to match at least one pin.
+    ///
+    /// An empty pin list fails closed. Pinning disables session resumption so
+    /// every new connection verifies the presented public key.
+    pub fn pinned_public_keys(
+        self,
+        pins: impl IntoIterator<Item = SpkiPin>,
+    ) -> Result<Self, SystemTrustError> {
+        self.inner
+            .pinned_public_keys(pins)
+            .map(|inner| Self { inner })
+    }
+
+    /// Disables server certificate chain and hostname verification.
+    ///
+    /// This is an explicit, dangerous opt-in. TLS handshake signature checks
+    /// and any configured public-key pins still apply.
+    pub fn danger_no_certificate_verification(mut self) -> Self {
+        self.inner = self.inner.danger_no_certificate_verification();
+        self
+    }
+
     /// Finishes a configuration that can negotiate HTTP/1.1 only.
     ///
     /// System trust loads now and fails closed when unavailable. Explicit
@@ -512,6 +966,7 @@ pub struct Error {
     kind: ErrorKind,
     source: Option<Box<dyn StdError + Send + Sync>>,
     before_response: bool,
+    proxy_response: Option<Box<ProxyResponse>>,
 }
 
 /// Stable classification for a blocking client failure.
@@ -524,11 +979,14 @@ pub enum ErrorKind {
     TlsUnavailable,
     Connect,
     Tls,
+    Pin,
     Alpn,
+    Proxy,
     UnsupportedVersion,
     UnsupportedUpgrade,
     SendRequest,
     Response,
+    UnsupportedContentEncoding,
     Timeout,
     InvalidTimeout,
 }
@@ -541,6 +999,7 @@ impl Error {
             #[cfg(feature = "tls")]
             first_record: None,
             before_response: false,
+            proxy_response: None,
         }
     }
 
@@ -556,7 +1015,15 @@ impl Error {
             #[cfg(feature = "tls")]
             first_record: None,
             before_response: false,
+            proxy_response: None,
         }
+    }
+
+    #[cfg(feature = "tls")]
+    fn proxy_rejected(status: StatusCode, headers: HeaderMap) -> Self {
+        let mut error = Self::new(ErrorKind::Proxy);
+        error.proxy_response = Some(Box::new(ProxyResponse { status, headers }));
+        error
     }
 
     fn from_io(kind: ErrorKind, error: io::Error) -> Self {
@@ -566,6 +1033,27 @@ impl Error {
             kind
         };
         Self::with_source(kind, error)
+    }
+
+    /// Status and headers returned when a proxy rejected a tunnelled request.
+    ///
+    /// Present for [`ErrorKind::Proxy`] rejections of an HTTPS-origin
+    /// `CONNECT` tunnel, such as `407 Proxy Authentication Required`. Plain
+    /// `http` proxy responses, including rejections, are ordinary responses
+    /// returned from the request call and are not reported here.
+    pub fn proxy_response(&self) -> Option<&ProxyResponse> {
+        self.proxy_response.as_deref()
+    }
+
+    /// Reports whether the request failed during TLS establishment or
+    /// certificate, hostname, ALPN, or public-key pin policy.
+    pub fn is_tls(&self) -> bool {
+        matches!(self.kind, ErrorKind::Tls | ErrorKind::Alpn | ErrorKind::Pin)
+    }
+
+    /// Reports whether TLS failed because the server public key matched no pin.
+    pub fn is_pin_mismatch(&self) -> bool {
+        self.kind == ErrorKind::Pin
     }
 
     /// The first five bytes received during a failed TLS handshake, if complete.
@@ -595,11 +1083,16 @@ impl fmt::Display for Error {
             ErrorKind::TlsUnavailable => "HTTPS requires the `tls` feature",
             ErrorKind::Connect => "connection establishment failed",
             ErrorKind::Tls => "TLS negotiation or certificate validation failed",
+            ErrorKind::Pin => "server public key does not match a pinned public key",
             ErrorKind::Alpn => "TLS ALPN did not select HTTP/1.1",
+            ErrorKind::Proxy => "HTTP proxy request failed",
             ErrorKind::UnsupportedVersion => "request HTTP version is unsupported",
             ErrorKind::UnsupportedUpgrade => "HTTP/1 protocol upgrades are unsupported",
             ErrorKind::SendRequest => "HTTP request dispatch failed",
             ErrorKind::Response => "HTTP response framing failed",
+            ErrorKind::UnsupportedContentEncoding => {
+                "HTTP response content encoding is unsupported"
+            }
             ErrorKind::Timeout => "blocking HTTP operation timed out",
             ErrorKind::InvalidTimeout => "timeout must be greater than zero",
         })
@@ -621,6 +1114,30 @@ pub struct ResponseBody {
     mode: BodyMode,
     reuse: Option<Reuse>,
     read_timeout_set: bool,
+    #[cfg(feature = "decode")]
+    decoder: Option<ContentDecoder>,
+}
+
+#[cfg(feature = "decode")]
+struct ContentDecoder {
+    inflate: Inflate,
+    input: Vec<u8>,
+    input_pos: usize,
+    finished: bool,
+    failed: bool,
+}
+
+#[cfg(feature = "decode")]
+impl ContentDecoder {
+    fn new(window_bits: u8) -> Self {
+        Self {
+            inflate: Inflate::new(true, window_bits),
+            input: Vec::new(),
+            input_pos: 0,
+            finished: false,
+            failed: false,
+        }
+    }
 }
 
 /// A handle to interrupt I/O on a blocking response connection.
@@ -674,6 +1191,14 @@ impl ResponseBody {
     }
 
     fn release_if_reusable(&mut self) {
+        #[cfg(feature = "decode")]
+        if self
+            .decoder
+            .as_ref()
+            .is_some_and(|decoder| !decoder.finished || decoder.failed)
+        {
+            return;
+        }
         let framed_end = matches!(
             self.mode,
             BodyMode::Empty
@@ -702,6 +1227,14 @@ impl ResponseBody {
     /// the final chunk and trailers are parsed. Close-delimited bodies need an
     /// EOF read before their completion can be known.
     pub fn is_complete(&self) -> bool {
+        #[cfg(feature = "decode")]
+        if self
+            .decoder
+            .as_ref()
+            .is_some_and(|decoder| !decoder.finished || decoder.failed)
+        {
+            return false;
+        }
         matches!(
             self.mode,
             BodyMode::Empty
@@ -839,9 +1372,128 @@ impl ResponseBody {
 
 impl Read for ResponseBody {
     fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        #[cfg(feature = "decode")]
+        let read = if self.decoder.is_some() {
+            self.read_decoded(output)?
+        } else {
+            self.read_framed(output)?
+        };
+        #[cfg(not(feature = "decode"))]
         let read = self.read_framed(output)?;
         self.release_if_reusable();
         Ok(read)
+    }
+}
+
+#[cfg(feature = "decode")]
+impl ResponseBody {
+    fn read_decoded(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        if output.is_empty() {
+            return Ok(0);
+        }
+        let Some(mut decoder) = self.decoder.take() else {
+            return self.read_framed(output);
+        };
+        if decoder.failed {
+            self.decoder = Some(decoder);
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "compressed response is unusable after an earlier error",
+            ));
+        }
+        let result = self.decode_into(&mut decoder, output);
+        if let Err(error) = &result {
+            if !matches!(
+                error.kind(),
+                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+            ) {
+                decoder.failed = true;
+            }
+        }
+        self.decoder = Some(decoder);
+        result
+    }
+
+    fn decode_into(
+        &mut self,
+        decoder: &mut ContentDecoder,
+        output: &mut [u8],
+    ) -> io::Result<usize> {
+        loop {
+            if decoder.finished {
+                let mut probe = [0_u8; 4096];
+                if self.read_framed(&mut probe)? == 0 {
+                    return Ok(0);
+                }
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "compressed response has trailing data",
+                ));
+            }
+            if decoder.input_pos >= decoder.input.len() {
+                let mut buffer = [0_u8; MAX_DECODE_INPUT_BYTES];
+                let read = self.read_framed(&mut buffer)?;
+                if read == 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "compressed response ended before its stream end",
+                    ));
+                }
+                decoder.input.clear();
+                decoder.input_pos = 0;
+                decoder.input.extend_from_slice(&buffer[..read]);
+            }
+            let before_in = decoder.inflate.total_in();
+            let before_out = decoder.inflate.total_out();
+            let status = decoder
+                .inflate
+                .decompress(
+                    &decoder.input[decoder.input_pos..],
+                    output,
+                    InflateFlush::NoFlush,
+                )
+                .map_err(|error| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("invalid compressed response: {}", error.as_str()),
+                    )
+                })?;
+            let consumed = usize::try_from(decoder.inflate.total_in() - before_in)
+                .expect("consumed bytes fit in usize");
+            let produced = usize::try_from(decoder.inflate.total_out() - before_out)
+                .expect("produced bytes fit in usize");
+            decoder.input_pos += consumed;
+            let input_remaining = decoder.input_pos < decoder.input.len();
+            if !input_remaining {
+                decoder.input.clear();
+                decoder.input_pos = 0;
+            }
+            match status {
+                InflateStatus::StreamEnd => {
+                    decoder.finished = true;
+                    if input_remaining {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "compressed response has trailing data",
+                        ));
+                    }
+                    if produced > 0 {
+                        return Ok(produced);
+                    }
+                }
+                InflateStatus::Ok | InflateStatus::BufError => {
+                    if produced > 0 {
+                        return Ok(produced);
+                    }
+                    if consumed == 0 && input_remaining {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "compressed response made no progress",
+                        ));
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1153,25 +1805,59 @@ impl Write for DispatchConnection {
     }
 }
 
-fn connect_tcp(host: &str, port: u16, timeout: Option<Duration>) -> io::Result<TcpStream> {
-    let mut last_error = None;
-    let addresses = (host, port).to_socket_addrs()?;
-    for address in addresses {
-        let result = match timeout {
-            Some(timeout) => TcpStream::connect_timeout(&address, timeout),
-            None => TcpStream::connect(address),
-        };
-        match result {
-            Ok(stream) => return Ok(stream),
-            Err(error) => last_error = Some(error),
-        }
+fn strip_brackets(host: &str) -> &str {
+    host.strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host)
+}
+
+fn absolute_form_uri(origin: &Origin, origin_form: &http::Uri) -> Result<http::Uri, Error> {
+    let uri = origin.uri();
+    let host = uri
+        .host()
+        .ok_or_else(|| Error::new(ErrorKind::AbsoluteUriRequired))?;
+    let authority = match origin.authority().port_u16() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    };
+    let mut parts = http::uri::Parts::default();
+    parts.scheme = Some(origin.scheme().clone());
+    parts.authority = Some(authority.parse::<http::uri::Authority>().map_err(|error| {
+        Error::with_source(ErrorKind::AbsoluteUriRequired, error)
+    })?);
+    parts.path_and_query = Some(
+        origin_form
+            .path_and_query()
+            .cloned()
+            .unwrap_or_else(|| http::uri::PathAndQuery::from_static("/")),
+    );
+    http::Uri::from_parts(parts).map_err(|error| {
+        Error::with_source(ErrorKind::AbsoluteUriRequired, error)
+    })
+}
+
+fn serialize_request_head(parts: &http::request::Parts) -> Vec<u8> {
+    let mut head = Vec::with_capacity(512);
+    head.extend_from_slice(parts.method.as_str().as_bytes());
+    head.push(b' ');
+    head.extend_from_slice(parts.uri.to_string().as_bytes());
+    head.extend_from_slice(b" HTTP/1.1\r\n");
+    for (name, value) in &parts.headers {
+        head.extend_from_slice(name.as_str().as_bytes());
+        head.extend_from_slice(b": ");
+        head.extend_from_slice(value.as_bytes());
+        head.extend_from_slice(b"\r\n");
     }
-    Err(last_error.unwrap_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "could not resolve the direct-origin host to a socket address",
-        )
-    }))
+    head.extend_from_slice(b"\r\n");
+    head
+}
+
+fn apply_connection_close(parts: &mut http::request::Parts, send_close: bool) {
+    if send_close && !parts.headers.contains_key(CONNECTION) {
+        parts
+            .headers
+            .insert(CONNECTION, HeaderValue::from_static("close"));
+    }
 }
 
 /// Writes the request line, headers, and any in-memory body that fits beside
@@ -1191,26 +1877,8 @@ fn write_request(
             .expect("the decimal length of a body is a valid HTTP header value");
         parts.headers.insert(CONTENT_LENGTH, value);
     }
-    // Without connection reuse, state this explicitly so a server can
-    // terminate close-delimited responses and body drop never strands a peer.
-    if send_close && !parts.headers.contains_key(CONNECTION) {
-        parts
-            .headers
-            .insert(CONNECTION, HeaderValue::from_static("close"));
-    }
-
-    let mut head = Vec::with_capacity(512);
-    head.extend_from_slice(parts.method.as_str().as_bytes());
-    head.push(b' ');
-    head.extend_from_slice(parts.uri.to_string().as_bytes());
-    head.extend_from_slice(b" HTTP/1.1\r\n");
-    for (name, value) in &parts.headers {
-        head.extend_from_slice(name.as_str().as_bytes());
-        head.extend_from_slice(b": ");
-        head.extend_from_slice(value.as_bytes());
-        head.extend_from_slice(b"\r\n");
-    }
-    head.extend_from_slice(b"\r\n");
+    apply_connection_close(parts, send_close);
+    let mut head = serialize_request_head(parts);
     let mut separate_body = buffered_body;
     if head.len() + buffered_body.len() <= MAX_COALESCED_REQUEST_BYTES {
         head.extend_from_slice(buffered_body);
@@ -1237,11 +1905,117 @@ fn write_request(
     connection.flush().map_err(write_error)
 }
 
+fn write_request_chunked(
+    connection: &mut impl Write,
+    parts: &mut http::request::Parts,
+    body: &mut impl Read,
+    send_close: bool,
+) -> Result<(), Error> {
+    if !parts.headers.contains_key(TRANSFER_ENCODING) {
+        parts
+            .headers
+            .insert(TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
+    }
+    apply_connection_close(parts, send_close);
+    let head = serialize_request_head(parts);
+    let send_error = |error| Error::from_io(ErrorKind::SendRequest, error);
+    let write_error = |error| send_error(error).before_response();
+    connection.write_all(&head).map_err(write_error)?;
+    let mut buffer = [0_u8; 16 * 1024];
+    loop {
+        let read = body
+            .read(&mut buffer)
+            .map_err(|error| Error::from_io(ErrorKind::SendRequest, error))?;
+        if read == 0 {
+            break;
+        }
+        let size = format!("{read:x}\r\n").into_bytes();
+        connection.write_all(&size).map_err(write_error)?;
+        connection.write_all(&buffer[..read]).map_err(write_error)?;
+        connection.write_all(b"\r\n").map_err(write_error)?;
+    }
+    connection.write_all(b"0\r\n\r\n").map_err(write_error)?;
+    connection.flush().map_err(write_error)
+}
+
+#[cfg(feature = "tls")]
+fn remap_proxy_error(mut error: Error) -> Error {
+    if error.kind == ErrorKind::Response {
+        error.kind = ErrorKind::Proxy;
+    }
+    error
+}
+
+#[cfg(feature = "tls")]
+fn error_is_pin_mismatch(error: &io::Error) -> bool {
+    fn check(error: &(dyn StdError + 'static)) -> bool {
+        if let Some(tls_error) = error.downcast_ref::<rustls::Error>() {
+            return h12tiny_tls_system::is_pin_mismatch(tls_error);
+        }
+        if let Some(io_error) = error.downcast_ref::<io::Error>() {
+            if let Some(inner) = io_error.get_ref() {
+                if check(inner) {
+                    return true;
+                }
+            }
+        }
+        error.source().is_some_and(check)
+    }
+    check(error)
+}
+
+#[cfg(feature = "decode")]
+fn response_decoder(
+    headers: &HeaderMap,
+    mode: BodyMode,
+) -> Result<Option<ContentDecoder>, Error> {
+    if matches!(mode, BodyMode::Empty | BodyMode::ContentLength(0)) {
+        return Ok(None);
+    }
+    let codings = headers
+        .get_all(http::header::CONTENT_ENCODING)
+        .iter()
+        .flat_map(|value| value.as_bytes().split(|byte| *byte == b','))
+        .map(trim_ows)
+        .filter(|coding| !coding.is_empty())
+        .collect::<Vec<_>>();
+    if codings.is_empty() {
+        return Ok(None);
+    }
+    if codings.len() != 1 {
+        return Err(content_encoding_error(
+            "HTTP response has multiple content encodings",
+        ));
+    }
+    let coding = codings[0];
+    if coding.eq_ignore_ascii_case(b"identity") {
+        Ok(None)
+    } else if coding.eq_ignore_ascii_case(b"gzip") || coding.eq_ignore_ascii_case(b"x-gzip") {
+        Ok(Some(ContentDecoder::new(31)))
+    } else if coding.eq_ignore_ascii_case(b"deflate") {
+        Ok(Some(ContentDecoder::new(47)))
+    } else {
+        Err(content_encoding_error(&format!(
+            "unsupported HTTP Content-Encoding {}",
+            String::from_utf8_lossy(coding)
+        )))
+    }
+}
+
+#[cfg(feature = "decode")]
+fn content_encoding_error(message: &str) -> Error {
+    Error::with_source(
+        ErrorKind::UnsupportedContentEncoding,
+        io::Error::new(io::ErrorKind::InvalidData, message.to_owned()),
+    )
+}
+
 fn read_response(
     mut connection: DispatchConnection,
     head_request: bool,
     connect_request: bool,
     reuse: Option<Reuse>,
+    decode_content: bool,
 ) -> Result<Response<ResponseBody>, Error> {
     let mut buffered = Vec::new();
     let mut response_started = false;
@@ -1269,6 +2043,23 @@ fn read_response(
             return Err(Error::new(ErrorKind::UnsupportedUpgrade));
         }
         let mode = response_body_mode(&headers, status, head_request)?;
+        #[cfg(feature = "decode")]
+        let decoder = if decode_content {
+            response_decoder(&headers, mode)?
+        } else {
+            None
+        };
+        #[cfg(not(feature = "decode"))]
+        let _ = decode_content;
+        #[cfg(feature = "decode")]
+        let headers = {
+            let mut headers = headers;
+            if decoder.is_some() {
+                headers.remove(http::header::CONTENT_ENCODING);
+                headers.remove(CONTENT_LENGTH);
+            }
+            headers
+        };
         let connection = connection.finish()?;
         let reuse = reuse.filter(|_| {
             version == Version::HTTP_11
@@ -1281,6 +2072,8 @@ fn read_response(
             mode,
             reuse,
             read_timeout_set: false,
+            #[cfg(feature = "decode")]
+            decoder,
         };
         body.release_if_reusable();
         let mut response = Response::new(body);
