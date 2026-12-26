@@ -153,7 +153,6 @@ fn user_notifies_when_connection_closes() {
         srv
     };
 
-    #[allow(clippy::async_yields_async)]
     let client = async move {
         let (_client, mut conn) = client::handshake(io).await.expect("client handshake");
         // yield once so we can ack server settings

@@ -194,7 +194,6 @@ impl Poller {
     }
 
     /// Waits for I/O events with an optional deadline.
-    #[allow(clippy::needless_update)]
     pub fn wait_deadline(&self, events: &mut Events, deadline: Option<Instant>) -> io::Result<()> {
         #[cfg(feature = "tracing")]
         let span = tracing::trace_span!(

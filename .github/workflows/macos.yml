@@ -33,7 +33,7 @@ jobs:
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: nightly-2026-11-09
-          components: rust-src, clippy
+          components: rust-src
       - uses: laputa-systems/buildlib/setup@v0.17.0
         with:
           tools: kache

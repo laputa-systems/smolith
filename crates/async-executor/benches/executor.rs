@@ -160,7 +160,6 @@ fn spawn_many_local(bencher: Bencher, case: &Variant) {
 
 #[rustybench::bench(args = VARIANTS)]
 fn spawn_recursively(bencher: Bencher, case: &Variant) {
-    #[allow(clippy::manual_async_fn)]
     fn go(i: usize) -> impl Future<Output = ()> + Send + 'static {
         async move {
             if i != 0 {
@@ -173,7 +172,6 @@ fn spawn_recursively(bencher: Bencher, case: &Variant) {
         }
     }
 
-    #[allow(clippy::manual_async_fn)]
     fn go_static(i: usize) -> impl Future<Output = ()> + Send + 'static {
         async move {
             if i != 0 {

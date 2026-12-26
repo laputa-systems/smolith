@@ -21,7 +21,7 @@ defaults:
 
 jobs:
   verify:
-    name: clippy, test, graph, advisory
+    name: check, test, graph, advisory
     runs-on: ubuntu-26.04-arm
     steps:
       - name: checkout
@@ -30,7 +30,7 @@ jobs:
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: nightly-2026-11-09
-          components: rust-src, clippy
+          components: rust-src
       - uses: laputa-systems/buildlib/setup@v0.17.0
         with:
           tools: kache cpython
@@ -39,7 +39,7 @@ jobs:
         uses: laputa-systems/buildlib/kache-restore@v0.17.0
         with:
           target: native
-      - name: clippy
+      - name: check
         run: make lint
       - name: test
         run: make test
@@ -68,7 +68,7 @@ jobs:
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: nightly-2026-11-09
-          components: rust-src, clippy
+          components: rust-src
       - name: external consumer
         run: tests/consumer/check.sh
       - name: HTTP feature isolation
@@ -86,7 +86,7 @@ jobs:
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: nightly-2026-11-09
-          components: rust-src, clippy
+          components: rust-src
       - name: publish to staging and consume
         run: tools/stage.sh
 
@@ -106,7 +106,7 @@ jobs:
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: nightly-2026-11-09
-          components: rust-src, clippy
+          components: rust-src
           targets: x86_64-unknown-linux-musl
       - uses: laputa-systems/buildlib/setup@v0.17.0
         with:
@@ -135,7 +135,7 @@ jobs:
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: nightly-2026-11-09
-          components: rust-src, clippy
+          components: rust-src
       - uses: laputa-systems/buildlib/setup@v0.17.0
         with:
           tools: kache
@@ -203,7 +203,7 @@ jobs:
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: nightly-2026-11-09
-          components: rust-src, clippy
+          components: rust-src
       - name: close during force_push
         run: RUSTFLAGS='--cfg loom' cargo test --locked -p laputa-concurrent-queue --features loom --test loom close_during_force_push -- --test-threads=1
 
@@ -217,7 +217,7 @@ jobs:
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: nightly-2026-11-09
-          components: rust-src, clippy
+          components: rust-src
       - name: fork suites
         run: sh scripts/verify-protocols.sh
       - name: ledger

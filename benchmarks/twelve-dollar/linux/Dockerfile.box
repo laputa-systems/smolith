@@ -68,7 +68,7 @@ RUN --mount=from=nginx,source=/root/.cargo/bin/rustup,target=/tmp/rustup-init \
     --mount=from=dated,source=/root/.rustup/toolchains,target=/qualified-toolchains \
     test -n "$RUST_TOOLCHAIN" \
     && /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain "$RUST_TOOLCHAIN" \
-    && rustup component add --toolchain "$RUST_TOOLCHAIN" rust-src llvm-tools clippy \
+    && rustup component add --toolchain "$RUST_TOOLCHAIN" rust-src llvm-tools \
     && install -m755 "/qualified-toolchains/$RUST_TOOLCHAIN-$(rustc --print host-tuple)/bin/cargo" "$(rustup which cargo)" \
     && rustc -Vv
 

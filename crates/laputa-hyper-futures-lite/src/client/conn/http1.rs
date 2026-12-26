@@ -101,7 +101,6 @@ where
     /// # Errors
     ///
     /// Returns an error if the connection encounters an error while being polled to completion.
-    #[allow(clippy::missing_panics_doc)]
     pub async fn without_shutdown(self) -> crate::Result<Parts<T>> {
         let mut conn = Some(self);
         crate::common::future::poll_fn(move |cx| -> Poll<crate::Result<Parts<T>>> {
@@ -257,7 +256,6 @@ where
     ///
     /// If there was an error before trying to serialize the request to the
     /// connection, the message will be returned as part of this error.
-    #[allow(clippy::result_large_err)]
     pub fn try_send_request(
         &mut self,
         req: Request<B>,

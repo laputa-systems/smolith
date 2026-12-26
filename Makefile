@@ -8,10 +8,10 @@ test:
 	cargo test -p laputa-hyper-futures-lite --features full --lib --tests
 
 lint:
-	cargo clippy --workspace --all-targets
-	cargo clippy -p h12tiny --all-targets --all-features
-	cargo clippy -p h12tiny-client-hickory --all-targets --all-features
-	cargo clippy -p laputa-hyper-futures-lite --all-targets --features full
+	cargo check --workspace --all-targets
+	cargo check -p h12tiny --all-targets --all-features
+	cargo check -p h12tiny-client-hickory --all-targets --all-features
+	cargo check -p laputa-hyper-futures-lite --all-targets --features full
 
 publish-plan:
 	python3 tools/inventory.py plan

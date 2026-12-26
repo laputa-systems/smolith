@@ -83,7 +83,6 @@
 //! [dangerous]: https://matklad.github.io/2020/01/02/spinlocks-considered-harmful.html
 
 #![cfg_attr(not(feature = "std"), no_std)]
-#![allow(clippy::multiple_bound_locations)] // This is a WONTFIX issue with pin-project-lite
 #![warn(missing_docs, missing_debug_implementations, rust_2018_idioms)]
 #![doc(
     html_favicon_url = "https://raw.githubusercontent.com/smol-rs/smol/master/assets/images/logo_fullsize_transparent.png"

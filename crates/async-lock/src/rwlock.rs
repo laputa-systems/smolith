@@ -709,7 +709,6 @@ impl<T: Default> Default for RwLock<T> {
 }
 
 /// A guard that releases the read lock when dropped.
-#[clippy::has_significant_drop]
 pub struct RwLockReadGuard<'a, T: ?Sized> {
     /// Reference to underlying locking implementation.
     /// Doesn't depend on `T`.
@@ -756,7 +755,6 @@ impl<T: ?Sized> Deref for RwLockReadGuard<'_, T> {
 }
 
 /// An owned, reference-counting guard that releases the read lock when dropped.
-#[clippy::has_significant_drop]
 pub struct RwLockReadGuardArc<T> {
     /// **WARNING**: This doesn't actually point to a `T`!
     /// It points to a `RwLock<T>`, via a pointer obtained with `Arc::into_raw`.
@@ -836,7 +834,6 @@ impl<T> Deref for RwLockReadGuardArc<T> {
 }
 
 /// A guard that releases the upgradable read lock when dropped.
-#[clippy::has_significant_drop]
 pub struct RwLockUpgradableReadGuard<'a, T: ?Sized> {
     /// Reference to underlying locking implementation.
     /// Doesn't depend on `T`.
@@ -1016,7 +1013,6 @@ impl<T: ?Sized> Deref for RwLockUpgradableReadGuard<'_, T> {
 }
 
 /// An owned, reference-counting guard that releases the upgradable read lock when dropped.
-#[clippy::has_significant_drop]
 pub struct RwLockUpgradableReadGuardArc<T: ?Sized> {
     /// We want invariance, so no need for pointer tricks.
     lock: Arc<RwLock<T>>,
@@ -1205,7 +1201,6 @@ impl<T: ?Sized> RwLockUpgradableReadGuardArc<T> {
 }
 
 /// A guard that releases the write lock when dropped.
-#[clippy::has_significant_drop]
 pub struct RwLockWriteGuard<'a, T: ?Sized> {
     /// Reference to underlying locking implementation.
     /// Doesn't depend on `T`.
@@ -1337,7 +1332,6 @@ impl<T: ?Sized> DerefMut for RwLockWriteGuard<'_, T> {
 }
 
 /// An owned, reference-counted guard that releases the write lock when dropped.
-#[clippy::has_significant_drop]
 pub struct RwLockWriteGuardArc<T: ?Sized> {
     lock: Arc<RwLock<T>>,
 }

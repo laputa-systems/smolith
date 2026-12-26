@@ -246,7 +246,6 @@ impl Encoder {
                         dst.buffer(msg);
                         !self.is_last
                     }
-                    #[allow(clippy::cast_possible_truncation)]
                     Ordering::Greater => {
                         dst.buffer(msg.take(remaining as usize));
                         !self.is_last
@@ -371,7 +370,6 @@ impl Buf for ChunkSize {
     }
 
     #[inline]
-    #[allow(clippy::cast_possible_truncation)]
     fn advance(&mut self, cnt: usize) {
         assert!(cnt <= self.remaining());
         self.pos += cnt as u8; // just asserted cnt fits in u8
@@ -388,7 +386,6 @@ impl fmt::Debug for ChunkSize {
 }
 
 impl fmt::Write for ChunkSize {
-    #[allow(clippy::cast_possible_truncation)]
     fn write_str(&mut self, num: &str) -> fmt::Result {
         use std::io::Write;
         (&mut self.bytes[self.len.into()..])

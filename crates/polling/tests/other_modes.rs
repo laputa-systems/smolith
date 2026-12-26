@@ -1,7 +1,5 @@
 //! Tests for level triggered and edge triggered mode.
 
-#![allow(clippy::unused_io_amount)]
-
 use std::io::{self, prelude::*};
 use std::net::{TcpListener, TcpStream};
 use std::time::Duration;

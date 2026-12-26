@@ -677,7 +677,6 @@ impl TryFrom<ChildStderr> for OwnedFd {
 /// }).await;
 /// # });
 /// ```
-#[allow(clippy::manual_async_fn)]
 #[inline]
 pub fn driver() -> impl Future<Output = Infallible> + Send + 'static {
     async {

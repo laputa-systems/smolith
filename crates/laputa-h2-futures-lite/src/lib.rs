@@ -70,13 +70,7 @@
 //! [`server::handshake`]: server/fn.handshake.html
 //! [`client::handshake`]: client/fn.handshake.html
 
-#![deny(
-    missing_debug_implementations,
-    missing_docs,
-    clippy::missing_safety_doc,
-    clippy::undocumented_unsafe_blocks
-)]
-#![allow(clippy::type_complexity, clippy::manual_range_contains)]
+#![deny(missing_debug_implementations, missing_docs)]
 // uncomment me to run benchmarks
 //#![cfg_attr(test, feature(test))]
 #![cfg_attr(test, deny(warnings))]

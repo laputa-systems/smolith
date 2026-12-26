@@ -366,7 +366,6 @@ impl EventListenerFuture for AcquireArcInner {
 }
 
 /// A guard that releases the acquired permit.
-#[clippy::has_significant_drop]
 #[derive(Debug)]
 pub struct SemaphoreGuard<'a>(&'a Semaphore);
 
@@ -386,7 +385,6 @@ impl Drop for SemaphoreGuard<'_> {
 }
 
 /// An owned guard that releases the acquired permit.
-#[clippy::has_significant_drop]
 #[derive(Debug)]
 pub struct SemaphoreGuardArc(Option<Arc<Semaphore>>);
 

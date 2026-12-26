@@ -1,5 +1,3 @@
-#![allow(clippy::needless_range_loop)]
-
 use std::io::{Cursor, SeekFrom};
 use std::panic::AssertUnwindSafe;
 use std::sync::mpsc;
