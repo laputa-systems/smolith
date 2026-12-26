@@ -388,6 +388,33 @@ impl ClientTlsConfigBuilder {
         self
     }
 
+    /// Replaces system trust with roots loaded from one PEM file.
+    ///
+    /// Loading fails closed on unreadable, empty, malformed, or
+    /// non-certificate input and never merges system roots.
+    pub fn root_certificates_from_pem_file(
+        self,
+        path: &std::path::Path,
+    ) -> Result<Self, h12tiny_tls_system::SystemTrustError> {
+        self.inner
+            .root_certificates_from_pem_file(path)
+            .map(|inner| Self { inner })
+    }
+
+    /// Replaces system trust with roots loaded from PEM files in one
+    /// directory.
+    ///
+    /// Loading fails closed on unreadable, empty, malformed, or
+    /// non-certificate input and never merges system roots.
+    pub fn root_certificates_from_pem_directory(
+        self,
+        path: &std::path::Path,
+    ) -> Result<Self, h12tiny_tls_system::SystemTrustError> {
+        self.inner
+            .root_certificates_from_pem_directory(path)
+            .map(|inner| Self { inner })
+    }
+
     /// Adds one trust anchor to the store under construction.
     ///
     /// With the default system trust this snapshots the system store at
@@ -437,6 +464,43 @@ impl ClientTlsConfigBuilder {
         private_key: rustls::pki_types::PrivateKeyDer<'static>,
     ) -> Self {
         self.inner = self.inner.client_auth(certificate_chain, private_key);
+        self
+    }
+
+    /// Loads a client certificate chain and private key from PEM files.
+    ///
+    /// `private_key` defaults to the certificate file when `None`. Loading
+    /// fails closed on unreadable, empty, malformed, encrypted, or ambiguous
+    /// input.
+    pub fn client_auth_from_pem_files(
+        self,
+        certificate_chain: &std::path::Path,
+        private_key: Option<&std::path::Path>,
+    ) -> Result<Self, h12tiny_tls_system::SystemTrustError> {
+        self.inner
+            .client_auth_from_pem_files(certificate_chain, private_key)
+            .map(|inner| Self { inner })
+    }
+
+    /// Requires the server leaf public key to match at least one pin.
+    ///
+    /// An empty pin list fails closed. Pinning disables session resumption so
+    /// every new connection verifies the presented public key.
+    pub fn pinned_public_keys(
+        self,
+        pins: impl IntoIterator<Item = h12tiny_tls_system::SpkiPin>,
+    ) -> Result<Self, h12tiny_tls_system::SystemTrustError> {
+        self.inner
+            .pinned_public_keys(pins)
+            .map(|inner| Self { inner })
+    }
+
+    /// Disables server certificate chain and hostname verification.
+    ///
+    /// This is an explicit, dangerous opt-in. TLS handshake signature checks
+    /// and any configured public-key pins still apply.
+    pub fn danger_no_certificate_verification(mut self) -> Self {
+        self.inner = self.inner.danger_no_certificate_verification();
         self
     }
 
@@ -1500,6 +1564,27 @@ mod tests {
             .unwrap();
 
         assert_eq!(config.alpn_protocols, expected_default_alpn_protocols());
+    }
+
+    #[cfg(feature = "tls")]
+    #[test]
+    fn tls_builder_accepts_pins_and_disabled_verification() {
+        let config = ClientTlsConfigBuilder::new()
+            .danger_no_certificate_verification()
+            .pinned_public_keys([h12tiny_tls_system::SpkiPin::from_sha256_digest([7; 32])])
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(config.alpn_protocols, expected_default_alpn_protocols());
+
+        let error = ClientTlsConfigBuilder::new()
+            .pinned_public_keys(Vec::<h12tiny_tls_system::SpkiPin>::new())
+            .err()
+            .expect("an empty pin list is rejected");
+        assert_eq!(
+            error.kind(),
+            h12tiny_tls_system::SystemTrustErrorKind::Invalid
+        );
     }
 
     #[cfg(feature = "tls")]

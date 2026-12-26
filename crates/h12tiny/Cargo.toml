@@ -20,6 +20,7 @@ web = ["dep:h12tiny-web", "server", "util"]
 http1 = ["h12tiny-client?/http1", "h12tiny-server?/http1"]
 http2 = ["h12tiny-client?/http2"]
 tls = ["h12tiny-client?/tls", "h12tiny-client-sync?/tls", "h12tiny-server?/tls"]
+decode = ["h12tiny-client-sync?/decode"]
 upgrade = ["server", "http1", "h12tiny-server/upgrade", "h12tiny-web?/upgrade"]
 json = ["util", "h12tiny-util/json", "h12tiny-web?/json"]
 query = ["web", "h12tiny-web/query"]
@@ -32,7 +33,7 @@ websocket = ["web", "upgrade", "h12tiny-web/websocket"]
 # The client role: an RFC 6455 opening handshake over a caller-dialed stream,
 # returning the same framed connection type as `websocket`.
 websocket-client = ["web", "core", "h12tiny-web/websocket-client"]
-full = ["client", "client-sync", "server", "util", "web", "http1", "http2", "tls", "upgrade", "json", "query", "sse", "cors", "websocket", "websocket-client"]
+full = ["client", "client-sync", "server", "util", "web", "http1", "http2", "tls", "decode", "upgrade", "json", "query", "sse", "cors", "websocket", "websocket-client"]
 
 # These are runnable integration tools rather than protocol-only examples.
 # Keep feature-minimal library builds useful without trying to compile their

@@ -34,10 +34,13 @@ The concrete client, server, and web timeouts and size limits are listed in
 [limits](limits.md).
 
 The integration tests cover adversarial H1 framing, client H2 lifecycle and
-cancellation against a Hyper HTTP/2 peer, cleartext and TLS protocol checks, system-trust defaults and
-refresh, distrusted-intermediate rejection, client compatibility,
-Unix listener lifecycle, raw upgrades, and WebSocket interop. Extend the
-nearest fixture when changing one of those contracts.
+cancellation against a Hyper HTTP/2 peer, cleartext and TLS protocol checks,
+system-trust defaults and refresh, distrusted-intermediate rejection, client
+compatibility, Unix listener lifecycle, raw upgrades, WebSocket interop, and
+blocking-client proxy, resolver, chunked upload, interrupted-streaming and
+content-decoding negative controls plus explicit TLS material, pinning and
+disabled-verification controls. Extend the nearest fixture when changing one
+of those contracts.
 
 CI and `make test` run `cargo test --locked --workspace --all-features`.
 CI also checks workspace Clippy, feature isolation, and the full normal

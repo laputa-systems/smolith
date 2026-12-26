@@ -84,6 +84,7 @@ futures-io = { version = "0.3.34", default-features = false }
 futures-sink = { version = "0.3", default-features = false }
 futures-rustls = { version = "0.26.0", default-features = false, features = ["tls12"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["async-await", "std"] }
+graviola = { package = "laputa-graviola", version = "=0.4.5" }
 http = "1.5.0"
 http-body = "1.1.0"
 pin-project-lite = "0.2.17"
@@ -95,6 +96,7 @@ rustls-native-certs = "0.8.5"
 openssl-probe = "0.2"
 rustls-platform-verifier = "0.7.1"
 security-framework = "3.7.0"
+zlib-rs = { version = "0.6", default-features = false, features = ["std"] }
 
 h12tiny-core = { version = "0.10.0", path = "crates/h12tiny-core", default-features = false }
 h12tiny-client = { version = "0.10.0", path = "crates/h12tiny-client", default-features = false }

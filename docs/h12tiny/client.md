@@ -80,7 +80,8 @@ slot once and let requests waiting for capacity retry their dial.
 `Connection: close` unless the caller supplies `Connection`, and returns a
 `ResponseBody` that owns that connection and implements `std::io::Read`.
 Dropping the body closes the transport when no shutdown handle remains.
-There is no pool, proxy or redirect policy, protocol upgrade, or async runtime.
+There is no pool, redirect policy, protocol upgrade, or async runtime; an
+explicit proxy is supported (see below), and one idle connection is opt-in.
 
 The request line and headers are serialized into one buffer and written once.
 An in-memory body (`request`, `request_with_timeout`) that fits with them in
@@ -99,6 +100,49 @@ before any response byte is sent again on a fresh connection only if its
 extensions carry `Replayable`; a timeout or a streamed body is never
 retried, and any other request surfaces the error. With the option off,
 behavior and the `Connection: close` header are unchanged.
+
+`Builder::resolver` replaces platform name resolution with a
+`Resolver` (a closure `Fn(&str, u16) -> io::Result<Vec<SocketAddr>>` also
+implements it). The resolver receives the bracket-free host and port and
+returns candidates in preference order; the same resolver serves origin and
+proxy lookups. `SystemResolver` keeps the `ToSocketAddrs` default. Policy
+such as override tables or address-family filtering belongs in the caller's
+resolver.
+
+`Builder::proxy(Proxy::http(host, port).authorization(header))` routes traffic
+through one HTTP proxy. `http` origins use absolute-form request targets sent
+to the proxy; `https` origins send `CONNECT host:port` and, after a 2xx
+response, negotiate TLS and ALPN with the origin. A non-2xx CONNECT response
+fails the request with `ErrorKind::Proxy` and exposes status and headers
+through `Error::proxy_response()` for caller credential handling. Plain
+`http` proxy responses, including `407`, are ordinary responses returned to
+the caller. `Proxy-Authorization` is sent only to the proxy and never to an
+origin; a caller-supplied `Proxy-Authorization` header is stripped. Proxy selection,
+environment fallbacks, bypass matching, SOCKS schemes, TLS-to-proxy, cookie
+storage, and redirects remain caller policy. `connect_timeout` bounds each TCP candidate and, for a tunnel,
+the proxy CONNECT exchange plus the TLS handshake.
+
+`request_streaming_chunked` sends a `std::io::Read` body with
+`Transfer-Encoding: chunked` in 16 KiB reads without knowing its length in
+advance. Requests carrying `Content-Length`, or a different
+`Transfer-Encoding`, are rejected with `ErrorKind::SendRequest`; a reader
+error fails with `SendRequest` and a reader timeout reports `Timeout`. The body is consumed once and never
+replayed. Truncated fixed-length or chunked responses surface
+`UnexpectedEof` from the body reader; malformed chunk framing surfaces
+`InvalidData`; a timeout surfaces `TimedOut` or `WouldBlock`. Dropping the
+body closes the socket, and `shutdown_handle()` wakes a blocked read.
+
+With the optional `decode` feature, `Builder::decode_content(true)`
+transparently decodes one `Content-Encoding` of `gzip`, `x-gzip`, or
+`deflate` as the body streams, using `zlib-rs`. Decoding is off by default.
+Decoded responses omit `Content-Encoding` and `Content-Length` so their
+headers match the decoded body. Unsupported or multiple encodings fail the
+request with `ErrorKind::UnsupportedContentEncoding`. A corrupt, truncated,
+or trailing-data compressed body fails the body read and never reports a
+clean end of stream.
+
+`Error::is_tls()` covers TLS, ALPN, and pin failures; `Error::is_pin_mismatch()`
+and `ErrorKind::Pin` classify public-key pin mismatches.
 
 `request_with_timeout` shares one deadline across socket writes and interim
 and final response headers, including socket operations inside Rustls.
@@ -124,7 +168,9 @@ Requests require an absolute URI for origin selection. HTTP/1 uses origin-form
 targets, except CONNECT which uses authority form. The shared normalizer
 preserves explicit Host values or synthesizes Host when enabled, handles root
 paths and default ports, and supports IPv4 and bracketed IPv6 authorities.
-Neither client adds proxy or URI-to-Unix-socket policy.
+Neither client discovers proxies or adds URI-to-Unix-socket policy; the
+blocking client accepts an explicit proxy configuration. Redirects, cookie
+storage, credential handling, SOCKS, and TLS-to-proxy remain caller policy.
 
 Origin extraction rejects empty, malformed, and out-of-range explicit ports
 with `InvalidPort` before either client invokes its connector. Default ports

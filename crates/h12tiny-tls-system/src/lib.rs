@@ -3,20 +3,34 @@
 //! The default verifier loads the host system trust store and refreshes it
 //! when the store changes. Explicit root stores and caller-provided verifiers
 //! stay under caller control and are never merged with system trust.
+//!
+//! The crate also owns generic TLS file policy for both clients: explicit PEM
+//! CA file and directory loaders, PEM client identity loaders, SHA-256
+//! SubjectPublicKeyInfo public-key pins, and an explicit dangerous
+//! no-certificate-verification mode. File-backed loaders fail closed. Managed
+//! system trust, configured pins, and disabled verification disable session
+//! resumption; explicit root stores keep the caller's resumption policy
+//! unless pins are configured.
 
 use std::ffi::OsString;
 use std::fmt;
+use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
+use graviola::hashing::{Hash, HashOutput, Sha256};
 use rustc_hash::FxHashMap;
 use rustls::client::danger::{
     HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier,
 };
-use rustls::crypto::CryptoProvider;
+use rustls::crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, Error as TlsError, SignatureScheme};
+
+/// Rustls error message reported when the server leaf public key matches no pin.
+pub const PIN_MISMATCH_MESSAGE: &str =
+    "server certificate public key does not match a pinned public key";
 
 /// Stable classification for a system-trust failure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,6 +110,8 @@ pub enum ClientTrustSource {
     ExplicitRoots,
     /// Operating-system trust, with the resolved source.
     System(SystemTrustSource),
+    /// Certificate chain verification was explicitly disabled.
+    VerificationDisabled,
 }
 
 impl fmt::Display for SystemTrustError {
@@ -110,6 +126,730 @@ impl From<SystemTrustError> for TlsError {
     fn from(error: SystemTrustError) -> Self {
         TlsError::General(error.to_string())
     }
+}
+
+/// SHA-256 pin over a server public key in SubjectPublicKeyInfo form.
+///
+/// A pin matches when its digest equals the SHA-256 of the leaf certificate's
+/// SubjectPublicKeyInfo DER encoding. Several pins form an any-of set.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct SpkiPin {
+    digest: [u8; 32],
+}
+
+impl SpkiPin {
+    /// Builds a pin from an already computed SPKI SHA-256 digest.
+    pub fn from_sha256_digest(digest: [u8; 32]) -> Self {
+        Self { digest }
+    }
+
+    /// Builds a pin by hashing SubjectPublicKeyInfo DER bytes.
+    pub fn from_spki_der(spki_der: &[u8]) -> Result<Self, SystemTrustError> {
+        validate_spki_der(spki_der)?;
+        Ok(Self {
+            digest: sha256(spki_der),
+        })
+    }
+
+    /// Parses one strict `sha256//<base64>` pin value.
+    ///
+    /// The `sha256//` prefix is required and the decoded digest must be
+    /// exactly 32 bytes. Malformed encodings fail closed.
+    pub fn parse_sha256_base64(value: &str) -> Result<Self, SystemTrustError> {
+        let encoded = value.strip_prefix("sha256//").ok_or_else(|| {
+            SystemTrustError::new(
+                SystemTrustErrorKind::Invalid,
+                "pinned public key must use the sha256// prefix",
+            )
+        })?;
+        let decoded = base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            encoded.as_bytes(),
+        )
+        .map_err(|error| {
+            SystemTrustError::new(
+                SystemTrustErrorKind::Invalid,
+                format!("pinned public key is not valid base64: {error}"),
+            )
+        })?;
+        let digest: [u8; 32] = decoded.try_into().map_err(|_| {
+            SystemTrustError::new(
+                SystemTrustErrorKind::Invalid,
+                "pinned public key digest must be 32 bytes",
+            )
+        })?;
+        Ok(Self { digest })
+    }
+
+    /// Builds a pin from a PEM or DER SubjectPublicKeyInfo file.
+    ///
+    /// PEM input may hold a `PUBLIC KEY` block, an `RSA PUBLIC KEY` block, or
+    /// a `CERTIFICATE` block whose SubjectPublicKeyInfo is pinned. DER input
+    /// must be a SubjectPublicKeyInfo structure. Unreadable, empty, malformed,
+    /// or ambiguous files fail closed.
+    pub fn from_public_key_file(path: &Path) -> Result<Self, SystemTrustError> {
+        let bytes = read_regular_file(path)?;
+        let spki = spki_der_from_public_key_file(&bytes, path)?;
+        Ok(Self {
+            digest: sha256(&spki),
+        })
+    }
+
+    /// Returns the SPKI SHA-256 digest bytes.
+    pub fn digest(&self) -> &[u8; 32] {
+        &self.digest
+    }
+}
+
+/// Returns the SHA-256 digest of a certificate's SubjectPublicKeyInfo.
+///
+/// Fails closed when the certificate does not parse as an X.509 certificate
+/// or its SubjectPublicKeyInfo is malformed.
+pub fn certificate_spki_sha256(
+    certificate_der: &[u8],
+) -> Result<[u8; 32], SystemTrustError> {
+    Ok(sha256(spki_der_from_certificate(certificate_der)?))
+}
+
+/// Reports whether a Rustls error is a public-key pin mismatch.
+pub fn is_pin_mismatch(error: &TlsError) -> bool {
+    matches!(
+        error,
+        TlsError::InvalidCertificate(rustls::CertificateError::Other(reason))
+            if reason.0.downcast_ref::<PinMismatchError>().is_some()
+    )
+}
+
+#[derive(Debug)]
+struct PinMismatchError;
+
+impl fmt::Display for PinMismatchError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(PIN_MISMATCH_MESSAGE)
+    }
+}
+
+impl std::error::Error for PinMismatchError {}
+
+fn pin_mismatch() -> TlsError {
+    TlsError::InvalidCertificate(rustls::CertificateError::Other(rustls::OtherError(
+        Arc::new(PinMismatchError),
+    )))
+}
+
+fn sha256(bytes: &[u8]) -> [u8; 32] {
+    match Sha256::hash(bytes) {
+        HashOutput::Sha256(digest) => digest,
+        _ => unreachable!("SHA-256 produces a 32-byte output"),
+    }
+}
+
+#[derive(Debug)]
+struct PemBlock {
+    label: String,
+    der: Vec<u8>,
+}
+
+fn invalid_material(path: &Path, detail: impl fmt::Display) -> SystemTrustError {
+    SystemTrustError::new(
+        SystemTrustErrorKind::Invalid,
+        format!("{}: {detail}", path.display()),
+    )
+}
+
+fn unreadable_file(path: &Path, error: io::Error) -> SystemTrustError {
+    SystemTrustError::new(
+        SystemTrustErrorKind::Unreadable,
+        format!("{} is unreadable: {error}", path.display()),
+    )
+}
+
+fn read_regular_file(path: &Path) -> Result<Vec<u8>, SystemTrustError> {
+    let link = std::fs::symlink_metadata(path).map_err(|error| unreadable_file(path, error))?;
+    if !link.file_type().is_file() {
+        return Err(invalid_material(path, "not a regular file"));
+    }
+    let mut file = std::fs::File::open(path).map_err(|error| unreadable_file(path, error))?;
+    let metadata = file.metadata().map_err(|error| unreadable_file(path, error))?;
+    if !metadata.file_type().is_file() {
+        return Err(invalid_material(path, "not a regular file"));
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|error| unreadable_file(path, error))?;
+    Ok(bytes)
+}
+
+fn parse_pem_blocks(bytes: &[u8], path: &Path) -> Result<Vec<PemBlock>, SystemTrustError> {
+    let text = std::str::from_utf8(bytes).map_err(|_| {
+        invalid_material(path, "file is not UTF-8 PEM")
+    })?;
+    let mut blocks = Vec::new();
+    let mut rest = text;
+    loop {
+        let Some(begin) = rest.find("-----BEGIN ") else {
+            if rest.chars().any(|character| !character.is_ascii_whitespace()) {
+                return Err(invalid_material(
+                    path,
+                    "unexpected non-PEM content outside a PEM block",
+                ));
+            }
+            break;
+        };
+        if rest[..begin]
+            .chars()
+            .any(|character| !character.is_ascii_whitespace())
+        {
+            return Err(invalid_material(
+                path,
+                "unexpected non-PEM content outside a PEM block",
+            ));
+        }
+        let after_begin = &rest[begin + "-----BEGIN ".len()..];
+        let Some(label_end) = after_begin.find("-----") else {
+            return Err(invalid_material(path, "unterminated PEM BEGIN line"));
+        };
+        let label = &after_begin[..label_end];
+        if label.is_empty() || label.bytes().any(|byte| byte == b'\r' || byte == b'\n') {
+            return Err(invalid_material(path, "malformed PEM label"));
+        }
+        let body = &after_begin[label_end + "-----".len()..];
+        let body = body
+            .strip_prefix("\r\n")
+            .or_else(|| body.strip_prefix('\n'))
+            .ok_or_else(|| invalid_material(path, "malformed PEM BEGIN line ending"))?;
+        let end_marker = format!("-----END {label}-----");
+        let Some(end) = body.find(&end_marker) else {
+            return Err(invalid_material(
+                path,
+                format!("unterminated PEM {label} block"),
+            ));
+        };
+        let content = &body[..end];
+        if content.contains("-----BEGIN ") {
+            return Err(invalid_material(path, "nested PEM BEGIN marker"));
+        }
+        let mut cleaned = String::with_capacity(content.len());
+        for character in content.chars() {
+            if character.is_ascii_whitespace() {
+                continue;
+            }
+            if character.is_ascii() {
+                cleaned.push(character);
+            } else {
+                return Err(invalid_material(path, "non-ASCII PEM body"));
+            }
+        }
+        let der = base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            cleaned.as_bytes(),
+        )
+        .map_err(|error| invalid_material(path, format!("PEM body is not base64: {error}")))?;
+        blocks.push(PemBlock {
+            label: label.to_owned(),
+            der,
+        });
+        rest = &body[end + end_marker.len()..];
+    }
+    Ok(blocks)
+}
+
+/// Loads explicit PEM CA roots from one file.
+///
+/// The path must be a regular file holding only PEM `CERTIFICATE` blocks that
+/// decode and parse as trust anchors, and at least one certificate. Symlinks,
+/// non-regular files, unreadable, empty, malformed, or non-certificate input
+/// fails closed; system roots are never consulted or merged.
+pub fn root_store_from_pem_file(
+    path: &Path,
+) -> Result<rustls::RootCertStore, SystemTrustError> {
+    let bytes = read_regular_file(path)?;
+    let blocks = parse_pem_blocks(&bytes, path)?;
+    let mut roots = rustls::RootCertStore::empty();
+    let mut certificates = 0usize;
+    for block in blocks {
+        if block.label != "CERTIFICATE" {
+            return Err(invalid_material(
+                path,
+                format!("unexpected PEM {} block in a CA file", block.label),
+            ));
+        }
+        roots.add(CertificateDer::from(block.der)).map_err(|error| {
+            invalid_material(path, format!("unusable CA certificate: {error:?}"))
+        })?;
+        certificates += 1;
+    }
+    if certificates == 0 {
+        return Err(SystemTrustError::new(
+            SystemTrustErrorKind::Empty,
+            format!("{} contains no certificates", path.display()),
+        ));
+    }
+    Ok(roots)
+}
+
+/// Loads explicit PEM CA roots from every file in one directory.
+///
+/// Directory entries are processed in sorted order. Every entry must be a
+/// regular file containing PEM certificates that parse completely;
+/// unreadable directories or files, non-file entries, malformed PEM,
+/// non-certificate blocks, and an empty aggregate store fail closed. System
+/// roots are never consulted or merged.
+pub fn root_store_from_pem_directory(
+    path: &Path,
+) -> Result<rustls::RootCertStore, SystemTrustError> {
+    let entries = std::fs::read_dir(path).map_err(|error| {
+        SystemTrustError::new(
+            SystemTrustErrorKind::Unreadable,
+            format!("CA directory {} is unreadable: {error}", path.display()),
+        )
+    })?;
+    let mut files = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| {
+            SystemTrustError::new(
+                SystemTrustErrorKind::Unreadable,
+                format!("CA directory {} is unreadable: {error}", path.display()),
+            )
+        })?;
+        let entry_path = entry.path();
+        let file_type = entry
+            .file_type()
+            .map_err(|error| unreadable_file(&entry_path, error))?;
+        if file_type.is_file() {
+            files.push(entry_path);
+        } else {
+            return Err(invalid_material(
+                &entry_path,
+                "CA directory entry is not a regular file",
+            ));
+        }
+    }
+    files.sort();
+    let mut roots = rustls::RootCertStore::empty();
+    for file in files {
+        let loaded = root_store_from_pem_file(&file)?;
+        roots.roots.extend(loaded.roots);
+    }
+    if roots.is_empty() {
+        return Err(SystemTrustError::new(
+            SystemTrustErrorKind::Empty,
+            format!("CA directory {} contains no certificates", path.display()),
+        ));
+    }
+    Ok(roots)
+}
+
+/// Loads a PEM client certificate chain and private key from files.
+///
+/// The certificate file must contain at least one `CERTIFICATE` block; a
+/// combined PEM file may also hold the private key when `private_key` is
+/// `None`. The key file must contain exactly one PKCS#8, PKCS#1 RSA, or SEC1
+/// EC private key. Encrypted keys, missing material, malformed PEM, and
+/// unreadable files fail closed.
+pub fn client_identity_from_pem_files(
+    certificate_chain_path: &Path,
+    private_key_path: Option<&Path>,
+) -> Result<
+    (
+        Vec<CertificateDer<'static>>,
+        rustls::pki_types::PrivateKeyDer<'static>,
+    ),
+    SystemTrustError,
+> {
+    let certificate_bytes = read_regular_file(certificate_chain_path)?;
+    let certificate_blocks = parse_pem_blocks(&certificate_bytes, certificate_chain_path)?;
+    let mut chain = Vec::new();
+    for block in &certificate_blocks {
+        if block.label == "CERTIFICATE" {
+            spki_der_from_certificate(&block.der)
+                .map_err(|_| invalid_material(certificate_chain_path, "invalid certificate"))?;
+            chain.push(CertificateDer::from(block.der.clone()));
+        }
+    }
+    if chain.is_empty() {
+        return Err(SystemTrustError::new(
+            SystemTrustErrorKind::Empty,
+            format!(
+                "{} contains no certificates",
+                certificate_chain_path.display()
+            ),
+        ));
+    }
+
+    let (key_blocks, key_path) = match private_key_path {
+        Some(path) => {
+            let bytes = read_regular_file(path)?;
+            (parse_pem_blocks(&bytes, path)?, path)
+        }
+        None => {
+            let blocks = parse_pem_blocks(&certificate_bytes, certificate_chain_path)?;
+            (blocks, certificate_chain_path)
+        }
+    };
+    let mut key = None;
+    for block in key_blocks {
+        let parsed = match block.label.as_str() {
+            "CERTIFICATE" => continue,
+            "PRIVATE KEY" => {
+                validate_pkcs8_private_key(&block.der)
+                    .map_err(|detail| invalid_material(key_path, detail))?;
+                rustls::pki_types::PrivateKeyDer::Pkcs8(
+                    rustls::pki_types::PrivatePkcs8KeyDer::from(block.der),
+                )
+            }
+            "RSA PRIVATE KEY" => {
+                validate_pkcs1_private_key(&block.der)
+                    .map_err(|detail| invalid_material(key_path, detail))?;
+                rustls::pki_types::PrivateKeyDer::Pkcs1(
+                    rustls::pki_types::PrivatePkcs1KeyDer::from(block.der),
+                )
+            }
+            "EC PRIVATE KEY" => {
+                validate_sec1_private_key(&block.der)
+                    .map_err(|detail| invalid_material(key_path, detail))?;
+                rustls::pki_types::PrivateKeyDer::Sec1(
+                    rustls::pki_types::PrivateSec1KeyDer::from(block.der),
+                )
+            }
+            "ENCRYPTED PRIVATE KEY" => {
+                return Err(SystemTrustError::new(
+                    SystemTrustErrorKind::Unsupported,
+                    format!(
+                        "{} contains an encrypted private key",
+                        key_path.display()
+                    ),
+                ));
+            }
+            other => {
+                return Err(invalid_material(
+                    key_path,
+                    format!("unexpected PEM {other} block in a key file"),
+                ));
+            }
+        };
+        if key.replace(parsed).is_some() {
+            return Err(invalid_material(key_path, "multiple private keys"));
+        }
+    }
+    let key = key.ok_or_else(|| {
+        SystemTrustError::new(
+            SystemTrustErrorKind::Empty,
+            format!("{} contains no private key", key_path.display()),
+        )
+    })?;
+    Ok((chain, key))
+}
+
+fn spki_der_from_public_key_file(
+    bytes: &[u8],
+    path: &Path,
+) -> Result<Vec<u8>, SystemTrustError> {
+    if bytes.is_empty() {
+        return Err(SystemTrustError::new(
+            SystemTrustErrorKind::Empty,
+            format!("{} is empty", path.display()),
+        ));
+    }
+    if std::str::from_utf8(bytes).is_ok_and(|text| text.contains("-----BEGIN ")) {
+        let blocks = parse_pem_blocks(bytes, path)?;
+        let mut candidates = Vec::new();
+        for block in blocks {
+            match block.label.as_str() {
+                "PUBLIC KEY" => {
+                    validate_spki_der(&block.der)
+                        .map_err(|_| invalid_material(path, "invalid PUBLIC KEY block"))?;
+                    candidates.push(block.der);
+                }
+                "RSA PUBLIC KEY" => {
+                    validate_pkcs1_rsa_public_key(&block.der)
+                        .map_err(|_| invalid_material(path, "invalid RSA PUBLIC KEY block"))?;
+                    let spki = wrap_pkcs1_rsa_public_key(&block.der);
+                    validate_spki_der(&spki)
+                        .map_err(|_| invalid_material(path, "invalid RSA PUBLIC KEY block"))?;
+                    candidates.push(spki);
+                }
+                "CERTIFICATE" => {
+                    candidates.push(spki_der_from_certificate(&block.der)?.to_vec());
+                }
+                _ => {}
+            }
+        }
+        return match candidates.len() {
+            0 => Err(SystemTrustError::new(
+                SystemTrustErrorKind::Unsupported,
+                format!("{} has no supported public key block", path.display()),
+            )),
+            1 => Ok(candidates.remove(0)),
+            _ => Err(invalid_material(path, "multiple public key candidates")),
+        };
+    }
+    validate_spki_der(bytes).map_err(|_| invalid_material(path, "invalid DER public key"))?;
+    Ok(bytes.to_vec())
+}
+
+fn der_tlv(tag: u8, content: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(content.len() + 6);
+    out.push(tag);
+    let len = content.len();
+    if len < 0x80 {
+        out.push(len as u8);
+    } else {
+        let bytes = len.to_be_bytes();
+        let first = bytes.iter().position(|byte| *byte != 0).unwrap_or(bytes.len() - 1);
+        out.push(0x80 | (bytes.len() - first) as u8);
+        out.extend_from_slice(&bytes[first..]);
+    }
+    out.extend_from_slice(content);
+    out
+}
+
+fn wrap_pkcs1_rsa_public_key(pkcs1: &[u8]) -> Vec<u8> {
+    let algorithm = [
+        0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05,
+        0x00,
+    ];
+    let mut bit_string = Vec::with_capacity(pkcs1.len() + 1);
+    bit_string.push(0);
+    bit_string.extend_from_slice(pkcs1);
+    let mut body = algorithm.to_vec();
+    body.extend(der_tlv(0x03, &bit_string));
+    der_tlv(0x30, &body)
+}
+
+#[derive(Clone, Copy)]
+struct DerTlv {
+    tag: u8,
+    start: usize,
+    content: usize,
+    len: usize,
+    end: usize,
+}
+
+fn read_der_tlv(bytes: &[u8], offset: usize, limit: usize) -> Option<DerTlv> {
+    if offset >= limit || limit > bytes.len() {
+        return None;
+    }
+    let tag = bytes[offset];
+    if tag & 0x1f == 0x1f {
+        return None;
+    }
+    let first = *bytes.get(offset + 1)?;
+    let (len, header) = if first < 0x80 {
+        (usize::from(first), 2usize)
+    } else {
+        let count = usize::from(first & 0x7f);
+        if count == 0 || count > 4 || offset + 2 + count > limit {
+            return None;
+        }
+        let mut len = 0usize;
+        for index in 0..count {
+            len = len.checked_mul(256)?.checked_add(usize::from(bytes[offset + 2 + index]))?;
+        }
+        if len < 0x80 {
+            return None;
+        }
+        (len, 2 + count)
+    };
+    let content = offset.checked_add(header)?;
+    let end = content.checked_add(len)?;
+    if end > limit {
+        return None;
+    }
+    Some(DerTlv {
+        tag,
+        start: offset,
+        content,
+        len,
+        end,
+    })
+}
+
+fn validate_spki_der(spki_der: &[u8]) -> Result<(), SystemTrustError> {
+    let invalid = || {
+        SystemTrustError::new(
+            SystemTrustErrorKind::Invalid,
+            "public key is not a SubjectPublicKeyInfo DER sequence",
+        )
+    };
+    let outer = read_der_tlv(spki_der, 0, spki_der.len()).ok_or_else(invalid)?;
+    if outer.tag != 0x30 || outer.end != spki_der.len() {
+        return Err(invalid());
+    }
+    let algorithm = read_der_tlv(spki_der, outer.content, outer.end).ok_or_else(invalid)?;
+    if algorithm.tag != 0x30 || algorithm.len == 0 {
+        return Err(invalid());
+    }
+    let mut algorithm_offset = algorithm.content;
+    let oid = read_der_tlv(spki_der, algorithm_offset, algorithm.end).ok_or_else(invalid)?;
+    if oid.tag != 0x06 || oid.len == 0 {
+        return Err(invalid());
+    }
+    algorithm_offset = oid.end;
+    while algorithm_offset < algorithm.end {
+        let parameter = read_der_tlv(spki_der, algorithm_offset, algorithm.end).ok_or_else(invalid)?;
+        algorithm_offset = parameter.end;
+    }
+    let key = read_der_tlv(spki_der, algorithm.end, outer.end).ok_or_else(invalid)?;
+    if key.tag != 0x03 || key.len < 2 || key.end != outer.end {
+        return Err(invalid());
+    }
+    if spki_der[key.content] != 0 {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn validate_pkcs1_rsa_public_key(der: &[u8]) -> Result<(), &'static str> {
+    const INVALID: &str = "invalid PKCS#1 RSA public key";
+    let outer = read_der_tlv(der, 0, der.len()).ok_or(INVALID)?;
+    if outer.tag != 0x30 || outer.end != der.len() {
+        return Err(INVALID);
+    }
+    let modulus = read_der_tlv(der, outer.content, outer.end).ok_or(INVALID)?;
+    if modulus.tag != 0x02 || modulus.len == 0 || der[modulus.content] & 0x80 != 0 {
+        return Err(INVALID);
+    }
+    let exponent = read_der_tlv(der, modulus.end, outer.end).ok_or(INVALID)?;
+    if exponent.tag != 0x02
+        || exponent.len == 0
+        || der[exponent.content] & 0x80 != 0
+        || exponent.end != outer.end
+    {
+        return Err(INVALID);
+    }
+    Ok(())
+}
+
+fn validate_pkcs8_private_key(der: &[u8]) -> Result<(), &'static str> {
+    const INVALID: &str = "invalid PKCS#8 private key";
+    let outer = read_der_tlv(der, 0, der.len()).ok_or(INVALID)?;
+    if outer.tag != 0x30 || outer.end != der.len() {
+        return Err(INVALID);
+    }
+    let version = read_der_tlv(der, outer.content, outer.end).ok_or(INVALID)?;
+    if version.tag != 0x02 || version.len != 1 || der[version.content] > 1 {
+        return Err(INVALID);
+    }
+    let algorithm = read_der_tlv(der, version.end, outer.end).ok_or(INVALID)?;
+    if algorithm.tag != 0x30 || algorithm.len == 0 {
+        return Err(INVALID);
+    }
+    let oid = read_der_tlv(der, algorithm.content, algorithm.end).ok_or(INVALID)?;
+    if oid.tag != 0x06 || oid.len == 0 {
+        return Err(INVALID);
+    }
+    let mut algorithm_offset = oid.end;
+    while algorithm_offset < algorithm.end {
+        let parameter = read_der_tlv(der, algorithm_offset, algorithm.end).ok_or(INVALID)?;
+        algorithm_offset = parameter.end;
+    }
+    let key = read_der_tlv(der, algorithm.end, outer.end).ok_or(INVALID)?;
+    if key.tag != 0x04 || key.len == 0 {
+        return Err(INVALID);
+    }
+    let mut offset = key.end;
+    while offset < outer.end {
+        let optional = read_der_tlv(der, offset, outer.end).ok_or(INVALID)?;
+        offset = optional.end;
+    }
+    Ok(())
+}
+
+fn validate_pkcs1_private_key(der: &[u8]) -> Result<(), &'static str> {
+    const INVALID: &str = "invalid PKCS#1 private key";
+    let outer = read_der_tlv(der, 0, der.len()).ok_or(INVALID)?;
+    if outer.tag != 0x30 || outer.end != der.len() {
+        return Err(INVALID);
+    }
+    let version = read_der_tlv(der, outer.content, outer.end).ok_or(INVALID)?;
+    if version.tag != 0x02 || version.len != 1 || der[version.content] != 0 {
+        return Err(INVALID);
+    }
+    let mut offset = version.end;
+    for _ in 0..8 {
+        let integer = read_der_tlv(der, offset, outer.end).ok_or(INVALID)?;
+        if integer.tag != 0x02 || integer.len == 0 || der[integer.content] & 0x80 != 0 {
+            return Err(INVALID);
+        }
+        offset = integer.end;
+    }
+    if offset != outer.end {
+        return Err(INVALID);
+    }
+    Ok(())
+}
+
+fn validate_sec1_private_key(der: &[u8]) -> Result<(), &'static str> {
+    const INVALID: &str = "invalid SEC1 private key";
+    let outer = read_der_tlv(der, 0, der.len()).ok_or(INVALID)?;
+    if outer.tag != 0x30 || outer.end != der.len() {
+        return Err(INVALID);
+    }
+    let version = read_der_tlv(der, outer.content, outer.end).ok_or(INVALID)?;
+    if version.tag != 0x02 || version.len != 1 || der[version.content] != 1 {
+        return Err(INVALID);
+    }
+    let key = read_der_tlv(der, version.end, outer.end).ok_or(INVALID)?;
+    if key.tag != 0x04 || key.len == 0 {
+        return Err(INVALID);
+    }
+    let mut offset = key.end;
+    if offset < outer.end {
+        let parameters = read_der_tlv(der, offset, outer.end).ok_or(INVALID)?;
+        if parameters.tag != 0xa0 {
+            return Err(INVALID);
+        }
+        offset = parameters.end;
+    }
+    if offset < outer.end {
+        let public_key = read_der_tlv(der, offset, outer.end).ok_or(INVALID)?;
+        if public_key.tag != 0xa1 {
+            return Err(INVALID);
+        }
+        let bit_string = read_der_tlv(der, public_key.content, public_key.end).ok_or(INVALID)?;
+        if bit_string.tag != 0x03 || bit_string.len < 2 || bit_string.end != public_key.end {
+            return Err(INVALID);
+        }
+        offset = public_key.end;
+    }
+    if offset != outer.end {
+        return Err(INVALID);
+    }
+    Ok(())
+}
+
+fn spki_der_from_certificate(certificate: &[u8]) -> Result<&[u8], SystemTrustError> {
+    let invalid = || {
+        SystemTrustError::new(
+            SystemTrustErrorKind::Invalid,
+            "certificate is not a DER X.509 structure",
+        )
+    };
+    let outer = read_der_tlv(certificate, 0, certificate.len()).ok_or_else(invalid)?;
+    if outer.tag != 0x30 || outer.end != certificate.len() {
+        return Err(invalid());
+    }
+    let tbs = read_der_tlv(certificate, outer.content, outer.end).ok_or_else(invalid)?;
+    if tbs.tag != 0x30 {
+        return Err(invalid());
+    }
+    let mut offset = tbs.content;
+    let first = read_der_tlv(certificate, offset, tbs.end).ok_or_else(invalid)?;
+    if first.tag == 0xa0 {
+        offset = first.end;
+    }
+    for _ in 0..5 {
+        let field = read_der_tlv(certificate, offset, tbs.end).ok_or_else(invalid)?;
+        offset = field.end;
+    }
+    let spki = read_der_tlv(certificate, offset, tbs.end).ok_or_else(invalid)?;
+    if spki.tag != 0x30 {
+        return Err(invalid());
+    }
+    let bytes = &certificate[spki.start..spki.end];
+    validate_spki_der(bytes)?;
+    Ok(bytes)
 }
 
 /// Default HTTPS verifier backed by the host operating-system trust store.
@@ -604,11 +1344,13 @@ pub struct SystemClientConfigBuilder {
     alpn_protocols: Vec<Vec<u8>>,
     protocol_versions: Option<Vec<&'static rustls::SupportedProtocolVersion>>,
     client_auth: ClientAuthentication,
+    pins: Option<Vec<SpkiPin>>,
 }
 
 enum ClientTrust {
     System,
     Explicit(rustls::RootCertStore),
+    Disabled,
 }
 
 enum ClientAuthentication {
@@ -628,6 +1370,7 @@ impl SystemClientConfigBuilder {
             alpn_protocols,
             protocol_versions: None,
             client_auth: ClientAuthentication::None,
+            pins: None,
         }
     }
 
@@ -639,6 +1382,31 @@ impl SystemClientConfigBuilder {
         self
     }
 
+    /// Replaces system trust with roots loaded from one PEM file.
+    ///
+    /// Loading fails closed on unreadable, empty, malformed, or
+    /// non-certificate input and never merges system roots.
+    pub fn root_certificates_from_pem_file(
+        mut self,
+        path: &Path,
+    ) -> Result<Self, SystemTrustError> {
+        self.trust = ClientTrust::Explicit(root_store_from_pem_file(path)?);
+        Ok(self)
+    }
+
+    /// Replaces system trust with roots loaded from PEM files in one
+    /// directory.
+    ///
+    /// Loading fails closed on unreadable, empty, malformed, or
+    /// non-certificate input and never merges system roots.
+    pub fn root_certificates_from_pem_directory(
+        mut self,
+        path: &Path,
+    ) -> Result<Self, SystemTrustError> {
+        self.trust = ClientTrust::Explicit(root_store_from_pem_directory(path)?);
+        Ok(self)
+    }
+
     /// Adds one trust anchor, snapshotting system roots first when needed.
     pub fn add_root_certificate(
         mut self,
@@ -646,6 +1414,12 @@ impl SystemClientConfigBuilder {
     ) -> Result<Self, SystemTrustError> {
         let roots = match &mut self.trust {
             ClientTrust::Explicit(roots) => roots,
+            ClientTrust::Disabled => {
+                return Err(SystemTrustError::new(
+                    SystemTrustErrorKind::Invalid,
+                    "cannot add a root certificate after certificate verification is disabled",
+                ));
+            }
             ClientTrust::System => {
                 let snapshot = system_roots_snapshot(&self.provider)?;
                 self.trust = ClientTrust::Explicit(snapshot);
@@ -698,6 +1472,59 @@ impl SystemClientConfigBuilder {
         self
     }
 
+    /// Loads a client certificate chain and private key from PEM files.
+    ///
+    /// `private_key` defaults to the certificate file when `None`, which
+    /// supports combined PEM files. Loading fails closed on unreadable, empty,
+    /// malformed, encrypted, or ambiguous input.
+    pub fn client_auth_from_pem_files(
+        mut self,
+        certificate_chain: &Path,
+        private_key: Option<&Path>,
+    ) -> Result<Self, SystemTrustError> {
+        let (certificate_chain, private_key) =
+            client_identity_from_pem_files(certificate_chain, private_key)?;
+        self.client_auth = ClientAuthentication::Certificates {
+            certificate_chain,
+            private_key,
+        };
+        Ok(self)
+    }
+
+    /// Requires the server leaf public key to match at least one pin.
+    ///
+    /// Pinning is enforced after certificate validation when verification is
+    /// enabled, and alone when verification is disabled. An empty pin list
+    /// fails closed. Configurations with pins disable session resumption so
+    /// every new connection verifies the presented public key.
+    pub fn pinned_public_keys(
+        mut self,
+        pins: impl IntoIterator<Item = SpkiPin>,
+    ) -> Result<Self, SystemTrustError> {
+        let pins: Vec<SpkiPin> = pins.into_iter().collect();
+        if pins.is_empty() {
+            return Err(SystemTrustError::new(
+                SystemTrustErrorKind::Invalid,
+                "at least one pinned public key is required",
+            ));
+        }
+        self.pins = Some(pins);
+        Ok(self)
+    }
+
+    /// Disables server certificate chain and hostname verification.
+    ///
+    /// This is an explicit, dangerous opt-in for callers that require
+    /// certificate verification to be off. TLS handshake signature checks
+    /// still use the configured provider, and configured public-key pins are
+    /// still enforced. System and explicit roots are not used. Session
+    /// resumption is disabled so each new connection runs the configured
+    /// checks.
+    pub fn danger_no_certificate_verification(mut self) -> Self {
+        self.trust = ClientTrust::Disabled;
+        self
+    }
+
     /// Finishes the Rustls configuration.
     pub fn build(self) -> Result<rustls::ClientConfig, SystemTrustError> {
         self.build_with_trust_source().map(|(config, _)| config)
@@ -707,12 +1534,20 @@ impl SystemClientConfigBuilder {
     pub fn build_with_trust_source(
         self,
     ) -> Result<(rustls::ClientConfig, ClientTrustSource), SystemTrustError> {
-        match (self.trust, self.client_auth) {
-            (ClientTrust::System, ClientAuthentication::None) => {
+        let Self {
+            provider,
+            trust,
+            alpn_protocols,
+            protocol_versions,
+            client_auth,
+            pins,
+        } = self;
+        match (trust, client_auth, pins) {
+            (ClientTrust::System, ClientAuthentication::None, None) => {
                 let (config, source) = system_client_config_with_source(
-                    self.provider,
-                    self.alpn_protocols,
-                    self.protocol_versions,
+                    provider,
+                    alpn_protocols,
+                    protocol_versions,
                 )?;
                 Ok((config, ClientTrustSource::System(source)))
             }
@@ -722,18 +1557,36 @@ impl SystemClientConfigBuilder {
                     certificate_chain,
                     private_key,
                 },
+                None,
             ) => {
                 let (config, source) = system_client_config_with_auth_and_source(
-                    self.provider,
-                    self.alpn_protocols,
-                    self.protocol_versions,
+                    provider,
+                    alpn_protocols,
+                    protocol_versions,
                     certificate_chain,
                     private_key,
                 )?;
                 Ok((config, ClientTrustSource::System(source)))
             }
-            (ClientTrust::Explicit(roots), client_auth) => {
-                let builder = client_builder_for_versions(self.provider, self.protocol_versions)?;
+            (ClientTrust::System, client_auth, Some(pins)) => {
+                let verifier = Arc::new(SystemVerifier::new(provider.clone()));
+                verifier.preload()?;
+                let source = verifier.trust_source()?;
+                let verifier: Arc<dyn ServerCertVerifier> = verifier;
+                let config = finish_config_with_verifier(
+                    provider,
+                    protocol_versions,
+                    alpn_protocols,
+                    Arc::new(PinnedServerVerifier {
+                        inner: verifier,
+                        pins,
+                    }),
+                    client_auth,
+                )?;
+                Ok((config, ClientTrustSource::System(source)))
+            }
+            (ClientTrust::Explicit(roots), client_auth, None) => {
+                let builder = client_builder_for_versions(provider, protocol_versions)?;
                 let mut config = match client_auth {
                     ClientAuthentication::None => {
                         builder.with_root_certificates(roots).with_no_client_auth()
@@ -744,17 +1597,198 @@ impl SystemClientConfigBuilder {
                     } => builder
                         .with_root_certificates(roots)
                         .with_client_auth_cert(certificate_chain, private_key)
-                        .map_err(|error| {
-                            SystemTrustError::new(
-                                SystemTrustErrorKind::Invalid,
-                                format!("client identity is invalid: {error}"),
-                            )
-                        })?,
+                        .map_err(invalid_client_identity)?,
                 };
-                config.alpn_protocols = self.alpn_protocols;
+                config.alpn_protocols = alpn_protocols;
                 Ok((config, ClientTrustSource::ExplicitRoots))
             }
+            (ClientTrust::Explicit(roots), client_auth, Some(pins)) => {
+                let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
+                    Arc::new(roots),
+                    provider.clone(),
+                )
+                .build()
+                .map_err(|error| {
+                    SystemTrustError::new(
+                        SystemTrustErrorKind::Unavailable,
+                        format!("explicit root verifier failed to build: {error}"),
+                    )
+                })?;
+                let verifier: Arc<dyn ServerCertVerifier> = verifier;
+                let config = finish_config_with_verifier(
+                    provider,
+                    protocol_versions,
+                    alpn_protocols,
+                    Arc::new(PinnedServerVerifier {
+                        inner: verifier,
+                        pins,
+                    }),
+                    client_auth,
+                )?;
+                Ok((config, ClientTrustSource::ExplicitRoots))
+            }
+            (ClientTrust::Disabled, client_auth, pins) => {
+                let verifier: Arc<dyn ServerCertVerifier> =
+                    Arc::new(NoCertificateVerification { provider: provider.clone() });
+                let verifier: Arc<dyn ServerCertVerifier> = match pins {
+                    Some(pins) => Arc::new(PinnedServerVerifier {
+                        inner: verifier,
+                        pins,
+                    }),
+                    None => verifier,
+                };
+                let config = finish_config_with_verifier(
+                    provider,
+                    protocol_versions,
+                    alpn_protocols,
+                    verifier,
+                    client_auth,
+                )?;
+                Ok((config, ClientTrustSource::VerificationDisabled))
+            }
         }
+    }
+}
+
+fn invalid_client_identity(error: TlsError) -> SystemTrustError {
+    SystemTrustError::new(
+        SystemTrustErrorKind::Invalid,
+        format!("client identity is invalid: {error}"),
+    )
+}
+
+fn finish_config_with_verifier(
+    provider: Arc<CryptoProvider>,
+    protocol_versions: Option<Vec<&'static rustls::SupportedProtocolVersion>>,
+    alpn_protocols: Vec<Vec<u8>>,
+    verifier: Arc<dyn ServerCertVerifier>,
+    client_auth: ClientAuthentication,
+) -> Result<rustls::ClientConfig, SystemTrustError> {
+    let builder = client_builder_for_versions(provider, protocol_versions)?;
+    let builder = builder
+        .dangerous()
+        .with_custom_certificate_verifier(verifier);
+    let mut config = match client_auth {
+        ClientAuthentication::None => builder.with_no_client_auth(),
+        ClientAuthentication::Certificates {
+            certificate_chain,
+            private_key,
+        } => builder
+            .with_client_auth_cert(certificate_chain, private_key)
+            .map_err(invalid_client_identity)?,
+    };
+    config.alpn_protocols = alpn_protocols;
+    config.resumption = rustls::client::Resumption::disabled();
+    Ok(config)
+}
+
+#[derive(Debug)]
+struct PinnedServerVerifier {
+    inner: Arc<dyn ServerCertVerifier>,
+    pins: Vec<SpkiPin>,
+}
+
+impl ServerCertVerifier for PinnedServerVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, TlsError> {
+        let verified = self.inner.verify_server_cert(
+            end_entity,
+            intermediates,
+            server_name,
+            ocsp_response,
+            now,
+        )?;
+        let digest = certificate_spki_sha256(end_entity.as_ref()).map_err(|error| {
+            TlsError::General(format!(
+                "server certificate public key cannot be pinned: {}",
+                error.message()
+            ))
+        })?;
+        if self.pins.iter().any(|pin| pin.digest == digest) {
+            Ok(verified)
+        } else {
+            Err(pin_mismatch())
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, TlsError> {
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, TlsError> {
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.inner.supported_verify_schemes()
+    }
+}
+
+#[derive(Debug)]
+struct NoCertificateVerification {
+    provider: Arc<CryptoProvider>,
+}
+
+impl ServerCertVerifier for NoCertificateVerification {
+    fn verify_server_cert(
+        &self,
+        _: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: &ServerName<'_>,
+        _: &[u8],
+        _: UnixTime,
+    ) -> Result<ServerCertVerified, TlsError> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, TlsError> {
+        verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, TlsError> {
+        verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
     }
 }
 

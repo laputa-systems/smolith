@@ -9,6 +9,7 @@ Choose a role, then enable only the protocols and conveniences it needs.
 | --- | --- |
 | `core`, `client`, `client-sync`, `server`, `util`, `web` | Select the corresponding component; `client` and `server` also select core, and `web` also selects server and util |
 | `http1`, `tls` | Forward to already-selected async client/server roles and, for TLS, the selected blocking client |
+| `decode` | Forwards optional gzip/deflate response decoding to the selected blocking client |
 | `http2` | Forwards to the async client only; the server does not serve HTTP/2 |
 | `json` | Selects util JSON and forwards it to web if selected |
 | `query`, `sse`, `cors` | Selects the corresponding web convenience |
@@ -27,7 +28,8 @@ protocol flags.
 `h12tiny-client` and `h12tiny-server` default to no protocol. Their
 `http1` and `tls` features are independent; only the client has `http2`. The blocking client
 is intrinsically HTTP/1.1; its optional `tls` feature adds synchronous Rustls
-only.
+only, and its optional `decode` feature adds opt-in transparent gzip/deflate
+response decoding. Default builds carry neither dependency.
 
 The util crate's `json` feature is optional. Web `json`, `query`, `sse`,
 `cors`, `upgrade`, `websocket`, and `websocket-client` are optional;
