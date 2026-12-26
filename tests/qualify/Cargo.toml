@@ -32,4 +32,4 @@ async-net = { workspace = true }
 concurrent-queue = { workspace = true, features = ["std"] }
 event-listener = { workspace = true, features = ["std"] }
 polling = { workspace = true }
-smol = { package = "laputa-smol", path = "../../crates/smol", version = "0.4.0" }
+smol = { package = "laputa-smol", path = "../../crates/smol", version = "0.5.0" }

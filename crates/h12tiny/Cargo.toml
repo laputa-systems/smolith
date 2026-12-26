@@ -1,6 +1,6 @@
 [package]
 name = "h12tiny"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2024"
 rust-version = "1.89"
 description = "small http(s) 1 and 2 things"

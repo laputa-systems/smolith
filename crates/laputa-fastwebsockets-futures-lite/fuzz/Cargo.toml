@@ -20,7 +20,7 @@ members = ["."]
 
 [workspace.dependencies]
 fastwebsockets = { package = "laputa-fastwebsockets-futures-lite", path = "..", version = "0.10.2" }
-futures-lite = { package = "laputa-futures-lite", path = "../../futures-lite", version = "0.4.0", features = ["std"] }
+futures-lite = { package = "laputa-futures-lite", path = "../../futures-lite", version = "0.5.0", features = ["std"] }
 
 [profile.release]
 debug = 1
