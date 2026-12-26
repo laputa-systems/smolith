@@ -1,6 +1,6 @@
 #![cfg(feature = "http1")]
 
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -270,7 +270,7 @@ impl UdpPeer {
             .expect("the resolver sent no DNS query");
     }
 
-    fn names(&self) -> BTreeSet<(String, u16)> {
+    fn names(&self) -> HashSet<(String, u16)> {
         let received = self.received.lock().unwrap();
         received
             .iter()
@@ -292,7 +292,9 @@ impl UdpPeer {
                 .filter(|received| received.at > dropped_at + DROP_GRACE)
                 .map(|received| received.source)
                 .collect();
-            let ports: BTreeSet<u16> = received.iter().map(|received| received.source.port()).collect();
+            let mut ports: Vec<u16> = received.iter().map(|received| received.source.port()).collect();
+            ports.sort_unstable();
+            ports.dedup();
             (late, ports)
         };
         assert!(!ports.is_empty(), "the lookup never reached the DNS peer");
@@ -468,7 +470,7 @@ fn request_connects_to_the_address_hickory_resolved() {
     assert_eq!(body(response), host.as_bytes());
     assert_eq!(
         dns.names(),
-        BTreeSet::from([
+        HashSet::from([
             ("resolver-proof.test".to_owned(), A),
             ("resolver-proof.test".to_owned(), AAAA),
         ])
@@ -596,6 +598,6 @@ fn concurrent_requests_resolve_in_parallel() {
         .collect();
 
     assert!(statuses.iter().all(|status| *status == 200), "{statuses:?}");
-    let expected: BTreeSet<_> = (0..REQUESTS).map(|index| (format!("parallel-{index}.test"), A)).collect();
+    let expected: HashSet<_> = (0..REQUESTS).map(|index| (format!("parallel-{index}.test"), A)).collect();
     assert_eq!(dns.names(), expected);
 }
