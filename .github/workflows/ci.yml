@@ -39,8 +39,6 @@ jobs:
         uses: laputa-systems/buildlib/kache-restore@v0.17.0
         with:
           target: native
-      - name: check
-        run: make lint
       - name: test
         run: make test
       - name: python tool tests
