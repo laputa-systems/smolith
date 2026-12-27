@@ -110,17 +110,33 @@ such as override tables or address-family filtering belongs in the caller's
 resolver.
 
 `Builder::proxy(Proxy::http(host, port).authorization(header))` routes traffic
-through one HTTP proxy. `http` origins use absolute-form request targets sent
-to the proxy; `https` origins send `CONNECT host:port` and, after a 2xx
-response, negotiate TLS and ALPN with the origin. A non-2xx CONNECT response
-fails the request with `ErrorKind::Proxy` and exposes status and headers
-through `Error::proxy_response()` for caller credential handling. Plain
-`http` proxy responses, including `407`, are ordinary responses returned to
-the caller. `Proxy-Authorization` is sent only to the proxy and never to an
-origin; a caller-supplied `Proxy-Authorization` header is stripped. Proxy selection,
-environment fallbacks, bypass matching, SOCKS schemes, TLS-to-proxy, cookie
-storage, and redirects remain caller policy. `connect_timeout` bounds each TCP candidate and, for a tunnel,
-the proxy CONNECT exchange plus the TLS handshake.
+through one HTTP proxy. `Proxy::https` reaches the proxy over TLS with the
+client's TLS configuration (trust, pins, or disabled verification) and
+`http/1.1` ALPN. `http` origins use absolute-form request targets sent to the
+proxy; `https` origins send `CONNECT host:port` and, after a 2xx response,
+negotiate TLS and ALPN with the origin. A non-2xx CONNECT response fails the
+request with `ErrorKind::Proxy` and exposes status and headers through
+`Error::proxy_response()` for caller credential handling. Plain `http` proxy
+responses, including `407`, are ordinary responses returned to the caller.
+`Proxy-Authorization` is sent only to the proxy and never to an origin; a
+caller-supplied `Proxy-Authorization` header is stripped. Proxy selection,
+environment fallbacks, bypass matching, SOCKS schemes, cookie storage, and
+redirects remain caller policy. `connect_timeout` bounds each TCP candidate,
+the TLS handshake to an `https` proxy, and for a tunnel the proxy CONNECT
+exchange plus the origin TLS handshake.
+
+`Client::connect_tunnel(proxy, host, port, timeout)` returns a `Tunnel` when
+the caller speaks its own protocol over a CONNECT tunnel, such as Rustls and
+HTTP to an origin. It applies the same proxy TLS verification, CONNECT
+framing, `Proxy-Authorization` isolation, and `Error::proxy_response()`
+reporting as a tunnelled request. `timeout` bounds only the CONNECT write and
+response-head read; zero is rejected with `ErrorKind::InvalidTimeout`, and an
+invalid target authority fails before any connection with
+`ErrorKind::InvalidTarget`. Bytes received after the response head
+are returned before further socket reads. `Tunnel` implements `Read` and
+`Write`; `Tunnel::set_read_timeout` and `Tunnel::set_write_timeout` apply to
+later socket operations, and `Tunnel::shutdown_handle` duplicates the socket
+as a `SocketShutdown` for interruption from another thread.
 
 `request_streaming_chunked` sends a `std::io::Read` body with
 `Transfer-Encoding: chunked` in 16 KiB reads without knowing its length in
@@ -158,9 +174,9 @@ size-line, chunk, and trailer progress, so a later `Read` continues that body. S
 declared content length and a `std::io::Read` body; callers own the behavior
 of that reader.
 
-Successful CONNECT responses return `UnsupportedUpgrade` because this client
-does not expose a tunnel. Non-success CONNECT responses use ordinary HTTP
-response framing.
+A request whose method is CONNECT returns `UnsupportedUpgrade` on a
+successful response; use `Client::connect_tunnel` for a tunnel stream.
+Non-success CONNECT responses use ordinary HTTP response framing.
 
 ## Normalization
 
@@ -170,7 +186,7 @@ preserves explicit Host values or synthesizes Host when enabled, handles root
 paths and default ports, and supports IPv4 and bracketed IPv6 authorities.
 Neither client discovers proxies or adds URI-to-Unix-socket policy; the
 blocking client accepts an explicit proxy configuration. Redirects, cookie
-storage, credential handling, SOCKS, and TLS-to-proxy remain caller policy.
+storage, credential handling, and SOCKS remain caller policy.
 
 Origin extraction rejects empty, malformed, and out-of-range explicit ports
 with `InvalidPort` before either client invokes its connector. Default ports

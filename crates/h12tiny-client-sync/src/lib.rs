@@ -5,7 +5,8 @@
 //! synchronous Rustls. There is no HTTP/2 negotiation, executor, connection
 //! pool, automatic proxy policy, redirect policy, or background driver. A
 //! client may opt in to one idle connection with [`Builder::keep_alive`], an
-//! explicit HTTP proxy with [`Builder::proxy`], a custom resolver with
+//! explicit HTTP or HTTPS proxy with [`Builder::proxy`], a `CONNECT` tunnel
+//! stream with [`Client::connect_tunnel`], a custom resolver with
 //! [`Builder::resolver`], chunked streaming uploads with
 //! [`Client::request_streaming_chunked`], and with the `decode` feature
 //! transparent response decoding with [`Builder::decode_content`].
@@ -91,21 +92,39 @@ impl Resolver for SystemResolver {
 /// Policy such as configuration keys, environment fallbacks, and bypass
 /// matching stays with the caller. Plain `http` origins are sent in
 /// absolute-form to the proxy; `https` origins open a `CONNECT` tunnel and
-/// then negotiate TLS and ALPN with the origin. `Proxy-Authorization` is only
-/// sent to the proxy and never to an origin.
+/// then negotiate TLS and ALPN with the origin. A proxy built with
+/// [`Proxy::https`] is reached over TLS, verified with the client's TLS
+/// configuration and `http/1.1` ALPN. `Proxy-Authorization` is only sent to
+/// the proxy and never to an origin.
 #[derive(Clone, Debug)]
 pub struct Proxy {
     host: String,
     port: u16,
+    tls: bool,
     authorization: Option<HeaderValue>,
 }
 
 impl Proxy {
-    /// Targets an HTTP proxy at `host` and `port`.
+    /// Targets an HTTP proxy at `host` and `port` over TCP.
     pub fn http(host: impl Into<String>, port: u16) -> Self {
         Self {
             host: host.into(),
             port,
+            tls: false,
+            authorization: None,
+        }
+    }
+
+    /// Targets an HTTP proxy at `host` and `port` over TLS.
+    ///
+    /// The connection to the proxy is a Rustls client session verified with
+    /// the client's TLS configuration (system trust, explicit roots, pins, or
+    /// disabled verification) and offers `http/1.1` through ALPN.
+    pub fn https(host: impl Into<String>, port: u16) -> Self {
+        Self {
+            host: host.into(),
+            port,
+            tls: true,
             authorization: None,
         }
     }
@@ -114,6 +133,74 @@ impl Proxy {
     pub fn authorization(mut self, value: HeaderValue) -> Self {
         self.authorization = Some(value);
         self
+    }
+}
+
+/// A `CONNECT` tunnel through an HTTP proxy.
+///
+/// Returned by [`Client::connect_tunnel`]. It is the stream the caller then
+/// speaks its own protocol over, such as TLS and HTTP to an origin. Bytes
+/// received after the `CONNECT` response head are returned before more socket
+/// reads. Timeouts are unset on return; use [`Self::set_read_timeout`] and
+/// [`Self::set_write_timeout`].
+pub struct Tunnel {
+    connection: Connection,
+    buffered: Vec<u8>,
+}
+
+impl Tunnel {
+    /// Sets the timeout for each subsequent read from the tunnel.
+    ///
+    /// `None` restores blocking reads. A zero duration is rejected by the
+    /// platform, as on [`ResponseBody::set_read_timeout`].
+    pub fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        self.connection.set_read_timeout(timeout)
+    }
+
+    /// Sets the timeout for each subsequent write to the tunnel.
+    ///
+    /// `None` restores blocking writes. A zero duration is rejected by the
+    /// platform, as on [`ResponseBody::set_read_timeout`].
+    pub fn set_write_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        self.connection.set_write_timeout(timeout)
+    }
+
+    /// Duplicates the underlying socket for shutdown from another thread.
+    pub fn shutdown_handle(&self) -> io::Result<SocketShutdown> {
+        self.connection
+            .socket()
+            .try_clone()
+            .map(SocketShutdown)
+    }
+}
+
+impl Read for Tunnel {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        if !self.buffered.is_empty() {
+            let count = output.len().min(self.buffered.len());
+            output[..count].copy_from_slice(&self.buffered[..count]);
+            self.buffered.drain(..count);
+            return Ok(count);
+        }
+        self.connection.read(output)
+    }
+}
+
+impl Write for Tunnel {
+    fn write(&mut self, input: &[u8]) -> io::Result<usize> {
+        self.connection.write(input)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.connection.flush()
+    }
+}
+
+impl fmt::Debug for Tunnel {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Tunnel")
+            .finish_non_exhaustive()
     }
 }
 
@@ -237,6 +324,44 @@ impl Client {
     ) -> Result<Response<ResponseBody>, Error> {
         let (parts, body) = request.into_parts();
         self.send(parts, content_length, &[], body, timeout, false)
+    }
+
+    /// Opens a `CONNECT` tunnel to `host` and `port` through `proxy`.
+    ///
+    /// The client's resolver and `connect_timeout` cover the TCP connection
+    /// to the proxy and, for [`Proxy::https`], the TLS handshake to the proxy.
+    /// `timeout` bounds only the `CONNECT` request write and response-head
+    /// read; zero is rejected. The returned stream is ready for the caller's
+    /// protocol, for example Rustls over the tunnel for an HTTPS origin.
+    ///
+    /// # Errors
+    ///
+    /// A target `host` that is not a valid authority returns
+    /// [`ErrorKind::InvalidTarget`]. A zero `timeout` returns
+    /// [`ErrorKind::InvalidTimeout`]. A non-2xx response returns
+    /// [`ErrorKind::Proxy`] with its status and headers through
+    /// [`Error::proxy_response`]. Connection, proxy, and TLS failures use the
+    /// kinds described by [`Self::request`].
+    pub fn connect_tunnel(
+        &self,
+        proxy: &Proxy,
+        host: &str,
+        port: u16,
+        timeout: Option<Duration>,
+    ) -> Result<Tunnel, Error> {
+        if matches!(timeout, Some(timeout) if timeout.is_zero()) {
+            return Err(Error::new(ErrorKind::InvalidTimeout));
+        }
+        let authority = tunnel_authority(host, port)?;
+        let connection = self.connect_proxy(proxy)?;
+        let deadline = DispatchDeadline::start(timeout)
+            .map_err(|error| Error::from_io(ErrorKind::Proxy, error))?;
+        let (connection, buffered) =
+            self.open_proxy_tunnel(connection, &authority, proxy, deadline)?;
+        Ok(Tunnel {
+            connection,
+            buffered,
+        })
     }
 
     /// Sends one request whose body is streamed with chunked transfer encoding.
@@ -394,15 +519,13 @@ impl Client {
             .to_owned();
         let scheme = uri.scheme_str().unwrap_or_default();
         match scheme {
-            "http" => {
-                let (host, port) = match &self.proxy {
-                    Some(proxy) => (strip_brackets(&proxy.host).to_owned(), proxy.port),
-                    None => (host, uri.port_u16().unwrap_or(80)),
-                };
-                self.connect_tcp(&host, port)
+            "http" => match &self.proxy {
+                Some(proxy) => self.connect_proxy(proxy),
+                None => self
+                    .connect_tcp(&host, uri.port_u16().unwrap_or(80))
                     .map(Connection::Tcp)
-                    .map_err(|error| Error::from_io(ErrorKind::Connect, error))
-            }
+                    .map_err(|error| Error::from_io(ErrorKind::Connect, error)),
+            },
             "https" => self.connect_tls(host, uri.port_u16().unwrap_or(443)),
             other => Err(Error::with_source(
                 ErrorKind::UnsupportedScheme,
@@ -441,17 +564,50 @@ impl Client {
         }))
     }
 
+    fn connect_proxy(&self, proxy: &Proxy) -> Result<Connection, Error> {
+        let host = strip_brackets(&proxy.host).to_owned();
+        let stream = self
+            .connect_tcp(&host, proxy.port)
+            .map_err(|error| Error::from_io(ErrorKind::Connect, error))?;
+        if !proxy.tls {
+            return Ok(Connection::Tcp(stream));
+        }
+        #[cfg(feature = "tls")]
+        {
+            let deadline = DispatchDeadline::start(self.connect_timeout)
+                .map_err(|error| Error::from_io(ErrorKind::Tls, error))?;
+            self.tls_handshake(Connection::Tcp(stream), host, deadline)
+        }
+        #[cfg(not(feature = "tls"))]
+        {
+            let _ = &host;
+            Err(Error::new(ErrorKind::TlsUnavailable))
+        }
+    }
+
     #[cfg(feature = "tls")]
     fn connect_tls(&self, host: String, port: u16) -> Result<Connection, Error> {
-        let (mut stream, deadline) = match &self.proxy {
+        match &self.proxy {
             Some(proxy) => {
-                let mut stream = self
-                    .connect_tcp(strip_brackets(&proxy.host), proxy.port)
-                    .map_err(|error| Error::from_io(ErrorKind::Connect, error))?;
+                let connection = self.connect_proxy(proxy)?;
                 let deadline = DispatchDeadline::start(self.connect_timeout)
                     .map_err(|error| Error::from_io(ErrorKind::Proxy, error))?;
-                stream = self.open_proxy_tunnel(stream, &host, port, proxy, deadline)?;
-                (stream, deadline)
+                let (connection, leftover) = self.open_proxy_tunnel(
+                    connection,
+                    &tunnel_authority(&host, port)?,
+                    proxy,
+                    deadline,
+                )?;
+                if !leftover.is_empty() {
+                    return Err(Error::with_source(
+                        ErrorKind::Proxy,
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "proxy sent unexpected data after CONNECT",
+                        ),
+                    ));
+                }
+                self.tls_handshake(connection, host, deadline)
             }
             None => {
                 let stream = self
@@ -459,9 +615,18 @@ impl Client {
                     .map_err(|error| Error::from_io(ErrorKind::Connect, error))?;
                 let deadline = DispatchDeadline::start(self.connect_timeout)
                     .map_err(|error| Error::from_io(ErrorKind::Tls, error))?;
-                (stream, deadline)
+                self.tls_handshake(Connection::Tcp(stream), host, deadline)
             }
-        };
+        }
+    }
+
+    #[cfg(feature = "tls")]
+    fn tls_handshake(
+        &self,
+        mut connection: Connection,
+        host: String,
+        deadline: DispatchDeadline,
+    ) -> Result<Connection, Error> {
         let server_name = rustls::pki_types::ServerName::try_from(host.clone())
             .map_err(|_| Error::with_source(ErrorKind::Tls, InvalidServerName(host.clone())))?;
         let mut session = rustls::ClientConnection::new(self.tls.clone(), server_name)
@@ -469,7 +634,7 @@ impl Client {
         {
             let mut header = [0; 5];
             let mut socket = DispatchSocket {
-                stream: &mut stream,
+                stream: &mut connection,
                 deadline,
                 header: &mut header,
             };
@@ -497,28 +662,24 @@ impl Client {
                 ))
             }
         }
-        stream
-            .set_read_timeout(None)
-            .and_then(|()| stream.set_write_timeout(None))
+        connection
+            .set_timeouts(None, None)
             .map_err(|error| Error::from_io(ErrorKind::Tls, error))?;
-        Ok(Connection::Tls(Box::new(rustls::StreamOwned::new(session, stream))))
+        Ok(Connection::Tls(Box::new(TlsConnection {
+            conn: session,
+            sock: connection,
+        })))
     }
 
-    #[cfg(feature = "tls")]
     fn open_proxy_tunnel(
         &self,
-        stream: TcpStream,
-        host: &str,
-        port: u16,
+        connection: Connection,
+        authority: &str,
         proxy: &Proxy,
         deadline: DispatchDeadline,
-    ) -> Result<TcpStream, Error> {
-        let authority = if host.contains(':') {
-            format!("[{host}]:{port}")
-        } else {
-            format!("{host}:{port}")
-        };
-        let mut request = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n").into_bytes();
+    ) -> Result<(Connection, Vec<u8>), Error> {
+        let mut request =
+            format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n").into_bytes();
         if let Some(authorization) = &proxy.authorization {
             request.extend_from_slice(b"Proxy-Authorization: ");
             request.extend_from_slice(authorization.as_bytes());
@@ -526,7 +687,7 @@ impl Client {
         }
         request.extend_from_slice(b"\r\n");
         let mut connection = DispatchConnection {
-            connection: Connection::Tcp(stream),
+            connection,
             deadline,
         };
         connection
@@ -536,7 +697,7 @@ impl Client {
         let mut buffered = Vec::new();
         loop {
             let end = read_response_head(&mut connection, &mut buffered)
-                .map_err(|error| remap_proxy_error(error))?;
+                .map_err(remap_proxy_error)?;
             let head = buffered.drain(..end).collect::<Vec<_>>();
             buffered.drain(..4);
             let (status, _, headers) = parse_response_head(&head).map_err(remap_proxy_error)?;
@@ -544,21 +705,8 @@ impl Client {
                 continue;
             }
             if status.is_success() {
-                if !buffered.is_empty() {
-                    return Err(Error::with_source(
-                        ErrorKind::Proxy,
-                        io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "proxy sent unexpected data after CONNECT",
-                        ),
-                    ));
-                }
                 let connection = connection.finish().map_err(remap_proxy_error)?;
-                return match connection {
-                    Connection::Tcp(stream) => Ok(stream),
-                    #[cfg(feature = "tls")]
-                    Connection::Tls(_) => Err(Error::new(ErrorKind::Proxy)),
-                };
+                return Ok((connection, buffered));
             }
             return Err(Error::proxy_rejected(status, headers));
         }
@@ -685,12 +833,14 @@ impl Builder {
         self
     }
 
-    /// Routes this client's connections through an HTTP proxy.
+    /// Routes this client's connections through an HTTP or HTTPS proxy.
     ///
-    /// `http` origins use absolute-form request targets sent to the proxy;
-    /// `https` origins open a `CONNECT` tunnel and then negotiate TLS and
-    /// ALPN with the origin. Policy such as proxy configuration, environment
-    /// fallbacks, and bypass matching stays with the caller.
+    /// [`Proxy::http`] reaches the proxy over TCP and [`Proxy::https`] over
+    /// TLS with this client's TLS configuration. `http` origins use
+    /// absolute-form request targets sent to the proxy; `https` origins open
+    /// a `CONNECT` tunnel and then negotiate TLS and ALPN with the origin.
+    /// Policy such as proxy configuration, environment fallbacks, and bypass
+    /// matching stays with the caller.
     pub fn proxy(mut self, proxy: Proxy) -> Self {
         self.client.proxy = Some(proxy);
         self
@@ -712,10 +862,11 @@ impl Builder {
     }
 
     /// Bounds each TCP candidate connection and the TLS handshake after DNS
-    /// resolution. Resolution is synchronous and cannot be preempted. For a
-    /// proxy tunnel the same bound covers the proxy CONNECT exchange and the
-    /// TLS handshake. A zero duration is rejected because it expires before
-    /// any connection attempt can start.
+    /// resolution. Resolution is synchronous and cannot be preempted. For an
+    /// `https` proxy the handshake bound applies to the proxy TLS session, and
+    /// for a proxy tunnel the same bound covers the proxy CONNECT exchange and
+    /// the origin TLS handshake. A zero duration is rejected because it
+    /// expires before any connection attempt can start.
     pub fn connect_timeout(mut self, timeout: Duration) -> Result<Self, Error> {
         if timeout.is_zero() {
             return Err(Error::new(ErrorKind::InvalidTimeout));
@@ -975,6 +1126,7 @@ pub struct Error {
 pub enum ErrorKind {
     AbsoluteUriRequired,
     InvalidPort,
+    InvalidTarget,
     UnsupportedScheme,
     TlsUnavailable,
     Connect,
@@ -1019,7 +1171,6 @@ impl Error {
         }
     }
 
-    #[cfg(feature = "tls")]
     fn proxy_rejected(status: StatusCode, headers: HeaderMap) -> Self {
         let mut error = Self::new(ErrorKind::Proxy);
         error.proxy_response = Some(Box::new(ProxyResponse { status, headers }));
@@ -1035,12 +1186,13 @@ impl Error {
         Self::with_source(kind, error)
     }
 
-    /// Status and headers returned when a proxy rejected a tunnelled request.
+    /// Status and headers returned when a proxy rejected a `CONNECT` tunnel.
     ///
-    /// Present for [`ErrorKind::Proxy`] rejections of an HTTPS-origin
-    /// `CONNECT` tunnel, such as `407 Proxy Authentication Required`. Plain
-    /// `http` proxy responses, including rejections, are ordinary responses
-    /// returned from the request call and are not reported here.
+    /// Present for [`ErrorKind::Proxy`] rejections of a `CONNECT` request or
+    /// [`Client::connect_tunnel`], such as `407 Proxy Authentication Required`.
+    /// Plain `http` proxy responses through [`Self::request`], including
+    /// rejections, are ordinary responses returned from the request call and
+    /// are not reported here.
     pub fn proxy_response(&self) -> Option<&ProxyResponse> {
         self.proxy_response.as_deref()
     }
@@ -1079,6 +1231,7 @@ impl fmt::Display for Error {
         f.write_str(match self.kind {
             ErrorKind::AbsoluteUriRequired => "client requests require an absolute URI",
             ErrorKind::InvalidPort => "request URI contains an invalid port",
+            ErrorKind::InvalidTarget => "tunnel target authority is invalid",
             ErrorKind::UnsupportedScheme => "request URI scheme is unsupported",
             ErrorKind::TlsUnavailable => "HTTPS requires the `tls` feature",
             ErrorKind::Connect => "connection establishment failed",
@@ -1140,21 +1293,26 @@ impl ContentDecoder {
     }
 }
 
-/// A handle to interrupt I/O on a blocking response connection.
+/// A handle to interrupt I/O on a blocking connection or tunnel.
 ///
 /// Dropping this handle releases its socket reference. Calling
-/// [`Self::shutdown`] aborts the connection for the response body too.
+/// [`Self::shutdown`] aborts the connection for the owner too.
 #[derive(Debug)]
-pub struct ResponseBodyShutdown(TcpStream);
+pub struct SocketShutdown(TcpStream);
 
-impl ResponseBodyShutdown {
+impl SocketShutdown {
     /// Shuts down both directions of the connection, waking blocked socket I/O.
     ///
-    /// The caller must discard the interrupted response body.
+    /// The caller must discard the interrupted connection, response body, or
+    /// tunnel.
     pub fn shutdown(&self) -> io::Result<()> {
         self.0.shutdown(std::net::Shutdown::Both)
     }
 }
+
+/// A handle to interrupt I/O on a blocking response connection.
+#[doc(inline)]
+pub use SocketShutdown as ResponseBodyShutdown;
 
 impl ResponseBody {
     /// Duplicates the underlying socket for shutdown from another thread.
@@ -1165,7 +1323,7 @@ impl ResponseBody {
     /// ends, after which this fails and an existing handle would act on the
     /// idle connection.
     pub fn shutdown_handle(&self) -> io::Result<ResponseBodyShutdown> {
-        self.connection()?.socket().try_clone().map(ResponseBodyShutdown)
+        self.connection()?.socket().try_clone().map(SocketShutdown)
     }
 
     /// Sets the timeout for each subsequent blocking body read.
@@ -1547,7 +1705,13 @@ impl fmt::Debug for ResponseBody {
 enum Connection {
     Tcp(TcpStream),
     #[cfg(feature = "tls")]
-    Tls(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
+    Tls(Box<TlsConnection>),
+}
+
+#[cfg(feature = "tls")]
+struct TlsConnection {
+    conn: rustls::ClientConnection,
+    sock: Connection,
 }
 
 impl Connection {
@@ -1555,7 +1719,7 @@ impl Connection {
         match self {
             Self::Tcp(stream) => stream,
             #[cfg(feature = "tls")]
-            Self::Tls(stream) => &stream.sock,
+            Self::Tls(stream) => stream.sock.socket(),
         }
     }
 
@@ -1564,24 +1728,18 @@ impl Connection {
         read_timeout: Option<Duration>,
         write_timeout: Option<Duration>,
     ) -> io::Result<()> {
-        match self {
-            Self::Tcp(stream) => stream
-                .set_read_timeout(read_timeout)
-                .and_then(|()| stream.set_write_timeout(write_timeout)),
-            #[cfg(feature = "tls")]
-            Self::Tls(stream) => stream
-                .sock
-                .set_read_timeout(read_timeout)
-                .and_then(|()| stream.sock.set_write_timeout(write_timeout)),
-        }
+        let socket = self.socket();
+        socket
+            .set_read_timeout(read_timeout)
+            .and_then(|()| socket.set_write_timeout(write_timeout))
     }
 
     fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
-        match self {
-            Self::Tcp(stream) => stream.set_read_timeout(timeout),
-            #[cfg(feature = "tls")]
-            Self::Tls(stream) => stream.sock.set_read_timeout(timeout),
-        }
+        self.socket().set_read_timeout(timeout)
+    }
+
+    fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        self.socket().set_write_timeout(timeout)
     }
 }
 
@@ -1590,7 +1748,25 @@ impl Read for Connection {
         match self {
             Self::Tcp(stream) => stream.read(output),
             #[cfg(feature = "tls")]
-            Self::Tls(stream) => stream.read(output),
+            Self::Tls(tls) => rustls::Stream::new(&mut tls.conn, &mut tls.sock).read(output),
+        }
+    }
+}
+
+impl Write for Connection {
+    fn write(&mut self, input: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Tcp(stream) => stream.write(input),
+            #[cfg(feature = "tls")]
+            Self::Tls(tls) => rustls::Stream::new(&mut tls.conn, &mut tls.sock).write(input),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Tcp(_) => Ok(()),
+            #[cfg(feature = "tls")]
+            Self::Tls(tls) => rustls::Stream::new(&mut tls.conn, &mut tls.sock).flush(),
         }
     }
 }
@@ -1688,14 +1864,14 @@ struct DispatchConnection {
 #[cfg(feature = "tls")]
 struct DispatchSocket<'a> {
     header: &'a mut [u8],
-    stream: &'a mut TcpStream,
+    stream: &'a mut Connection,
     deadline: DispatchDeadline,
 }
 
 #[cfg(feature = "tls")]
 impl Read for DispatchSocket<'_> {
     fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
-        self.deadline.set_read_timeout(self.stream)?;
+        self.deadline.set_read_timeout(self.stream.socket())?;
         let n = check_deadline_after(self.deadline, self.stream.read(output))?;
         let take = n.min(self.header.len());
         self.header.write_all(&output[..take])?;
@@ -1706,12 +1882,12 @@ impl Read for DispatchSocket<'_> {
 #[cfg(feature = "tls")]
 impl Write for DispatchSocket<'_> {
     fn write(&mut self, input: &[u8]) -> io::Result<usize> {
-        self.deadline.set_write_timeout(self.stream)?;
+        self.deadline.set_write_timeout(self.stream.socket())?;
         check_deadline_after(self.deadline, self.stream.write(input))
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.deadline.set_write_timeout(self.stream)?;
+        self.deadline.set_write_timeout(self.stream.socket())?;
         check_deadline_after(self.deadline, self.stream.flush())
     }
 }
@@ -1755,13 +1931,13 @@ impl Read for DispatchConnection {
                 stream.read(output)
             }
             #[cfg(feature = "tls")]
-            Connection::Tls(stream) => {
+            Connection::Tls(tls) => {
                 let mut socket = DispatchSocket {
                     header: &mut [],
-                    stream: &mut stream.sock,
+                    stream: &mut tls.sock,
                     deadline: self.deadline,
                 };
-                rustls::Stream::new(&mut stream.conn, &mut socket).read(output)
+                rustls::Stream::new(&mut tls.conn, &mut socket).read(output)
             }
         };
         self.check_after(result)
@@ -1776,13 +1952,13 @@ impl Write for DispatchConnection {
                 stream.write(input)
             }
             #[cfg(feature = "tls")]
-            Connection::Tls(stream) => {
+            Connection::Tls(tls) => {
                 let mut socket = DispatchSocket {
                     header: &mut [],
-                    stream: &mut stream.sock,
+                    stream: &mut tls.sock,
                     deadline: self.deadline,
                 };
-                rustls::Stream::new(&mut stream.conn, &mut socket).write(input)
+                rustls::Stream::new(&mut tls.conn, &mut socket).write(input)
             }
         };
         self.check_after(result)
@@ -1792,16 +1968,38 @@ impl Write for DispatchConnection {
         let result = match &mut self.connection {
             Connection::Tcp(_) => Ok(()),
             #[cfg(feature = "tls")]
-            Connection::Tls(stream) => {
+            Connection::Tls(tls) => {
                 let mut socket = DispatchSocket {
                     header: &mut [],
-                    stream: &mut stream.sock,
+                    stream: &mut tls.sock,
                     deadline: self.deadline,
                 };
-                rustls::Stream::new(&mut stream.conn, &mut socket).flush()
+                rustls::Stream::new(&mut tls.conn, &mut socket).flush()
             }
         };
         self.check_after(result)
+    }
+}
+
+fn tunnel_authority(host: &str, port: u16) -> Result<String, Error> {
+    let host = strip_brackets(host);
+    if host.is_empty() {
+        return Err(Error::new(ErrorKind::InvalidTarget));
+    }
+    let authority = if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    match http::uri::Authority::try_from(authority.as_str()) {
+        Ok(parsed)
+            if parsed.as_str() == authority
+                && !authority.contains('@')
+                && parsed.port_u16() == Some(port) =>
+        {
+            Ok(authority)
+        }
+        _ => Err(Error::new(ErrorKind::InvalidTarget)),
     }
 }
 
@@ -1938,7 +2136,6 @@ fn write_request_chunked(
     connection.flush().map_err(write_error)
 }
 
-#[cfg(feature = "tls")]
 fn remap_proxy_error(mut error: Error) -> Error {
     if error.kind == ErrorKind::Response {
         error.kind = ErrorKind::Proxy;

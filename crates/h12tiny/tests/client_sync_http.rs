@@ -535,3 +535,270 @@ fn dropping_a_streaming_response_closes_the_connection() {
     assert!(wait_eof.recv_timeout(Duration::from_secs(3)).unwrap(), "server saw the socket close");
     server.join().unwrap();
 }
+
+#[test]
+fn connect_tunnel_returns_bytes_after_the_response_head_then_relays_both_ways() {
+    let (address, proxy) = sync_server::spawn(sync_server::bind(), move |listener, stop| {
+        let Some(mut stream) = sync_server::accept(&listener, &stop) else {
+            return (Vec::new(), Vec::new());
+        };
+        let head = read_head(&mut stream);
+        stream
+            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\ngreeting")
+            .unwrap();
+        stream.flush().unwrap();
+        let mut ping = [0_u8; 4];
+        stream.read_exact(&mut ping).unwrap();
+        stream.write_all(b"pong\r\n").unwrap();
+        stream.flush().unwrap();
+        (head, ping.to_vec())
+    });
+    let client = Client::builder()
+        .connect_timeout(Duration::from_secs(3))
+        .unwrap()
+        .build();
+    let mut tunnel = client
+        .connect_tunnel(
+            &Proxy::http("127.0.0.1", address.port()),
+            "origin.example",
+            9418,
+            Some(Duration::from_secs(3)),
+        )
+        .expect("tunnel opens");
+    let mut greeting = [0_u8; 8];
+    tunnel.read_exact(&mut greeting).expect("leftover bytes read");
+    assert_eq!(&greeting, b"greeting");
+    tunnel.write_all(b"ping").expect("tunnel write");
+    tunnel.flush().expect("tunnel flush");
+    let mut pong = [0_u8; 6];
+    tunnel.read_exact(&mut pong).expect("tunnel read");
+    assert_eq!(&pong, b"pong\r\n");
+    let (head, ping) = proxy.join().expect("proxy joins");
+    let text = String::from_utf8_lossy(&head);
+    assert!(
+        text.starts_with("CONNECT origin.example:9418 HTTP/1.1\r\n"),
+        "CONNECT head was {text:?}"
+    );
+    let lower = text.to_ascii_lowercase();
+    assert!(lower.contains("host: origin.example:9418"));
+    assert!(!lower.contains("proxy-authorization"));
+    assert_eq!(ping, b"ping");
+}
+
+#[test]
+fn connect_tunnel_rejects_a_proxy_refusal_with_its_response() {
+    let (address, proxy) = sync_server::spawn(sync_server::bind(), move |listener, stop| {
+        let Some(mut stream) = sync_server::accept(&listener, &stop) else {
+            return Vec::new();
+        };
+        let head = read_head(&mut stream);
+        stream
+            .write_all(
+                b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nX-Proxy: refused\r\n\r\n",
+            )
+            .unwrap();
+        stream.flush().unwrap();
+        head
+    });
+    let client = Client::builder()
+        .connect_timeout(Duration::from_secs(3))
+        .unwrap()
+        .build();
+    let error = match client.connect_tunnel(
+        &Proxy::http("127.0.0.1", address.port()),
+        "origin.example",
+        443,
+        Some(Duration::from_secs(3)),
+    ) {
+        Ok(_) => panic!("a 403 CONNECT response must fail"),
+        Err(error) => error,
+    };
+    assert_eq!(error.kind(), ErrorKind::Proxy);
+    let response: &ProxyResponse = error.proxy_response().expect("proxy response is kept");
+    assert_eq!(response.status, 403);
+    assert_eq!(
+        response.headers.get("x-proxy").map(|value| value.as_bytes()),
+        Some(&b"refused"[..])
+    );
+    let _ = proxy.join();
+}
+
+#[test]
+fn connect_tunnel_rejects_an_invalid_target_authority_before_connecting() {
+    let listener = sync_server::bind();
+    let address = listener.local_addr().expect("listener address");
+    let client = Client::builder()
+        .connect_timeout(Duration::from_secs(3))
+        .unwrap()
+        .build();
+    for host in [
+        "",
+        "origin.example\r\nProxy-Authorization: Basic Zm9yZ2Vk",
+        "user@origin.example",
+        "origin.example/path",
+    ] {
+        let error = match client.connect_tunnel(
+            &Proxy::http("127.0.0.1", address.port()),
+            host,
+            443,
+            Some(Duration::from_secs(3)),
+        ) {
+            Ok(_) => panic!("host {host:?} must be rejected"),
+            Err(error) => error,
+        };
+        assert_eq!(error.kind(), ErrorKind::InvalidTarget, "host {host:?}");
+    }
+    listener.set_nonblocking(true).unwrap();
+    assert!(
+        listener.accept().is_err(),
+        "no proxy connection may open for an invalid target"
+    );
+}
+
+#[test]
+fn connect_tunnel_timeout_bounds_the_connect_exchange() {
+    let (address, proxy) = sync_server::spawn(sync_server::bind(), move |listener, stop| {
+        let Some(mut stream) = sync_server::accept(&listener, &stop) else {
+            return Vec::new();
+        };
+        let head = read_head(&mut stream);
+        // Never answer the CONNECT; wait for the client to give up.
+        let mut sink = [0_u8; 16];
+        while stream.read(&mut sink).unwrap_or(0) > 0 {}
+        head
+    });
+    let client = Client::builder()
+        .connect_timeout(Duration::from_secs(3))
+        .unwrap()
+        .build();
+    let error = match client.connect_tunnel(
+        &Proxy::http("127.0.0.1", address.port()),
+        "origin.example",
+        443,
+        Some(Duration::from_millis(100)),
+    ) {
+        Ok(_) => panic!("silent proxy must time out"),
+        Err(error) => error,
+    };
+    assert_eq!(error.kind(), ErrorKind::Timeout);
+    let head = proxy.join().expect("proxy joins");
+    assert!(String::from_utf8_lossy(&head).starts_with("CONNECT origin.example:443 "));
+}
+
+#[test]
+fn tunnel_shutdown_from_another_thread_wakes_a_blocked_read() {
+    let (address, proxy) = sync_server::spawn(sync_server::bind(), move |listener, stop| {
+        let Some(mut stream) = sync_server::accept(&listener, &stop) else {
+            return Vec::new();
+        };
+        let head = read_head(&mut stream);
+        stream
+            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            .unwrap();
+        stream.flush().unwrap();
+        let mut sink = [0_u8; 16];
+        while stream.read(&mut sink).unwrap_or(0) > 0 {}
+        head
+    });
+    let client = Client::builder()
+        .connect_timeout(Duration::from_secs(3))
+        .unwrap()
+        .build();
+    let mut tunnel = client
+        .connect_tunnel(
+            &Proxy::http("127.0.0.1", address.port()),
+            "origin.example",
+            443,
+            Some(Duration::from_secs(3)),
+        )
+        .expect("tunnel opens");
+    let shutdown = tunnel.shutdown_handle().expect("shutdown handle clones");
+    let started = std::time::Instant::now();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            shutdown.shutdown().expect("shutdown interrupts the read");
+        });
+        let mut byte = [0_u8; 1];
+        match tunnel.read(&mut byte) {
+            Ok(0) => {}
+            Ok(count) => panic!("shutdown wake read {count} bytes"),
+            Err(error) => assert!(
+                matches!(
+                    error.kind(),
+                    io::ErrorKind::UnexpectedEof
+                        | io::ErrorKind::ConnectionAborted
+                        | io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::BrokenPipe
+                        | io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                ),
+                "unexpected read error {error:?}"
+            ),
+        }
+    });
+    assert!(started.elapsed() < Duration::from_secs(2));
+    let head = proxy.join().expect("proxy joins");
+    assert!(String::from_utf8_lossy(&head).starts_with("CONNECT origin.example:443 "));
+}
+
+#[test]
+fn connect_tunnel_rejects_a_zero_timeout() {
+    let client = Client::new();
+    let error = match client.connect_tunnel(
+        &Proxy::http("127.0.0.1", 1),
+        "origin.example",
+        443,
+        Some(Duration::ZERO),
+    ) {
+        Ok(_) => panic!("zero timeout must be rejected"),
+        Err(error) => error,
+    };
+    assert_eq!(error.kind(), ErrorKind::InvalidTimeout);
+}
+
+#[test]
+fn connect_tunnel_times_out_waiting_for_a_silent_origin_and_closes_cleanly() {
+    let (address, proxy) = sync_server::spawn(sync_server::bind(), move |listener, stop| {
+        let Some(mut stream) = sync_server::accept(&listener, &stop) else {
+            return Vec::new();
+        };
+        let head = read_head(&mut stream);
+        stream
+            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            .unwrap();
+        stream.flush().unwrap();
+        let mut sink = [0_u8; 16];
+        while stream.read(&mut sink).unwrap_or(0) > 0 {}
+        head
+    });
+    let client = Client::builder()
+        .connect_timeout(Duration::from_secs(3))
+        .unwrap()
+        .build();
+    let mut tunnel = client
+        .connect_tunnel(
+            &Proxy::http("127.0.0.1", address.port()),
+            "origin.example",
+            443,
+            Some(Duration::from_secs(3)),
+        )
+        .expect("tunnel opens");
+    tunnel
+        .set_read_timeout(Some(Duration::from_millis(50)))
+        .unwrap();
+    let mut byte = [0_u8; 1];
+    let error = tunnel.read(&mut byte).expect_err("silent origin times out");
+    assert!(
+        matches!(
+            error.kind(),
+            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+        ),
+        "unexpected read error {error:?}"
+    );
+    let shutdown = tunnel.shutdown_handle().expect("shutdown handle clones");
+    shutdown.shutdown().expect("shutdown interrupts the proxy side");
+    drop(tunnel);
+    let head = proxy.join().expect("proxy joins");
+    assert!(String::from_utf8_lossy(&head).starts_with("CONNECT origin.example:443 "));
+}

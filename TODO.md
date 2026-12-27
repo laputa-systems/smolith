@@ -66,12 +66,3 @@ HTTP findings use the H12T prefix and stay in [docs/h12tiny/TODO.md](docs/h12tin
 - **Fix with:** dead-code-archaeology
 - **Effort:** S
 
-### SMOL-30 · P4 · h12tiny-client-sync: CONNECT tunnel API for proxied requests
-
-- **Area:** HTTP client proxies
-- **Where:** h12tiny-client-sync
-- **Problem:** ctrs added HTTP(S)_PROXY support (ctrs CTRS-149) and had to frame HTTP/1.1 itself for CONNECT through a proxy because the client has no tunnel API.
-- **Recommendation:** Offer a CONNECT tunnel (http and https proxies) that yields a stream the client then speaks TLS and HTTP over.
-- **Fix with:** api-surface-and-module-boundaries
-- **Effort:** M
-
