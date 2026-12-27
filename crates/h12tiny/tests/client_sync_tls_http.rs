@@ -850,3 +850,170 @@ fn client_identity_files_support_mtls_and_fail_closed() {
         SystemTrustErrorKind::Invalid
     );
 }
+
+#[test]
+fn https_proxy_carries_the_request_after_a_verified_tls_handshake() {
+    let ca = generate_ca("HTTPS Proxy CA");
+    let proxy_leaf = generate_leaf("localhost", localhost_san(), false, &ca.issuer);
+    let origin_leaf = generate_leaf("localhost", localhost_san(), false, &ca.issuer);
+    let proxy_config = server_config(&proxy_leaf.chain_der, &proxy_leaf.key_der, None);
+    let origin_config = server_config(&origin_leaf.chain_der, &origin_leaf.key_der, None);
+    let (proxy_address, proxy) = sync_server::spawn(sync_server::bind(), move |listener, stop| {
+        let Some(stream) = sync_server::accept(&listener, &stop) else {
+            return (Vec::new(), Vec::new());
+        };
+        let session = rustls::ServerConnection::new(Arc::new(proxy_config)).unwrap();
+        let mut proxy_tls = rustls::StreamOwned::new(session, stream);
+        let connect_head = read_head(&mut proxy_tls);
+        proxy_tls
+            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            .unwrap();
+        proxy_tls.flush().unwrap();
+        let session = rustls::ServerConnection::new(Arc::new(origin_config)).unwrap();
+        let mut origin_tls = rustls::StreamOwned::new(session, proxy_tls);
+        let origin_head = read_head(&mut origin_tls);
+        origin_tls
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+            .unwrap();
+        origin_tls.flush().unwrap();
+        (connect_head, origin_head)
+    });
+    let client = Client::builder()
+        .connect_timeout(Duration::from_secs(3))
+        .unwrap()
+        .proxy(
+            Proxy::https("localhost", proxy_address.port())
+                .authorization(http::HeaderValue::from_static("Basic cHJveHk6c2VjcmV0")),
+        )
+        .tls_config(
+            ClientTlsConfigBuilder::new()
+                .root_certificates(roots_from_der(&[ca.cert_der.clone()]))
+                .build()
+                .unwrap(),
+        )
+        .build();
+    let request = Request::builder()
+        .uri("https://localhost:8443/repo.git/info/refs")
+        .body(Vec::new())
+        .unwrap();
+    let mut response = client
+        .request_with_timeout(request, Some(Duration::from_secs(3)))
+        .expect("request through an HTTPS proxy succeeds");
+    assert_eq!(response.status(), 200);
+    let mut body = Vec::new();
+    response.body_mut().read_to_end(&mut body).unwrap();
+    assert_eq!(body, b"ok");
+    let (connect_head, origin_head) = proxy.join().unwrap();
+    let connect = String::from_utf8_lossy(&connect_head);
+    assert!(connect.starts_with("CONNECT localhost:8443 HTTP/1.1\r\n"), "{connect:?}");
+    let connect_lower = connect.to_ascii_lowercase();
+    assert!(connect_lower.contains("host: localhost:8443"));
+    assert!(connect_lower.contains("proxy-authorization: basic chjvehk6c2vjcmv0"));
+    let origin = String::from_utf8_lossy(&origin_head);
+    assert!(origin.starts_with("GET /repo.git/info/refs HTTP/1.1\r\n"), "{origin:?}");
+    assert!(!origin.to_ascii_lowercase().contains("proxy-authorization"));
+}
+
+#[test]
+fn http_origin_through_an_https_proxy_sends_absolute_form_over_tls() {
+    let ca = generate_ca("HTTPS Proxy Absolute CA");
+    let proxy_leaf = generate_leaf("localhost", localhost_san(), false, &ca.issuer);
+    let proxy_config = server_config(&proxy_leaf.chain_der, &proxy_leaf.key_der, None);
+    let (proxy_address, proxy) = sync_server::spawn(sync_server::bind(), move |listener, stop| {
+        let Some(stream) = sync_server::accept(&listener, &stop) else {
+            return Vec::new();
+        };
+        let session = rustls::ServerConnection::new(Arc::new(proxy_config)).unwrap();
+        let mut proxy_tls = rustls::StreamOwned::new(session, stream);
+        let head = read_head(&mut proxy_tls);
+        proxy_tls
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nvia!")
+            .unwrap();
+        proxy_tls.flush().unwrap();
+        head
+    });
+    let client = Client::builder()
+        .connect_timeout(Duration::from_secs(3))
+        .unwrap()
+        .proxy(Proxy::https("localhost", proxy_address.port()))
+        .tls_config(
+            ClientTlsConfigBuilder::new()
+                .root_certificates(roots_from_der(&[ca.cert_der.clone()]))
+                .build()
+                .unwrap(),
+        )
+        .build();
+    let request = Request::builder()
+        .uri("http://origin.example:8080/thing?x=1")
+        .body(Vec::new())
+        .unwrap();
+    let mut response = client
+        .request_with_timeout(request, Some(Duration::from_secs(3)))
+        .expect("plain HTTP origin through an HTTPS proxy succeeds");
+    assert_eq!(response.status(), 200);
+    let mut body = Vec::new();
+    response.body_mut().read_to_end(&mut body).unwrap();
+    assert_eq!(body, b"via!");
+    let head = String::from_utf8_lossy(&proxy.join().unwrap()).into_owned();
+    assert!(
+        head.starts_with("GET http://origin.example:8080/thing?x=1 HTTP/1.1\r\n"),
+        "request line was {head:?}"
+    );
+    assert!(head.to_ascii_lowercase().contains("host: origin.example:8080"));
+}
+
+#[test]
+fn https_proxy_with_an_untrusted_certificate_fails_before_sending_connect() {
+    let other = generate_ca("Untrusted Proxy CA");
+    let proxy_leaf = generate_leaf("localhost", localhost_san(), false, &other.issuer);
+    let proxy_config = server_config(&proxy_leaf.chain_der, &proxy_leaf.key_der, None);
+    let (proxy_address, proxy) = sync_server::spawn(sync_server::bind(), move |listener, stop| {
+        let Some(stream) = sync_server::accept(&listener, &stop) else {
+            return 1_usize;
+        };
+        let session = rustls::ServerConnection::new(Arc::new(proxy_config)).unwrap();
+        let mut proxy_tls = rustls::StreamOwned::new(session, stream);
+        let mut buf = [0_u8; 64];
+        proxy_tls.read(&mut buf).unwrap_or(0)
+    });
+    let good = generate_ca("Trusted Proxy CA");
+    let client = builder_with_roots(roots_from_der(&[good.cert_der.clone()]));
+    let error = match client.connect_tunnel(
+        &Proxy::https("localhost", proxy_address.port()),
+        "origin.example",
+        443,
+        Some(Duration::from_secs(3)),
+    ) {
+        Ok(_) => panic!("an untrusted proxy certificate must fail the tunnel"),
+        Err(error) => error,
+    };
+    assert_eq!(error.kind(), ErrorKind::Tls);
+    assert!(error.is_tls());
+    assert_eq!(proxy.join().expect("proxy joins"), 0, "no CONNECT arrives over the failed session");
+}
+
+#[test]
+fn https_proxy_never_sends_connect_in_plaintext_to_a_tls_proxy() {
+    let (proxy_address, proxy) = sync_server::spawn(sync_server::bind(), move |listener, stop| {
+        let Some(mut stream) = sync_server::accept(&listener, &stop) else {
+            return Vec::new();
+        };
+        let mut first = [0_u8; 16];
+        let count = stream.read(&mut first).unwrap_or(0);
+        first[..count].to_vec()
+    });
+    let client = Client::new();
+    let error = match client.connect_tunnel(
+        &Proxy::https("127.0.0.1", proxy_address.port()),
+        "origin.example",
+        443,
+        Some(Duration::from_secs(3)),
+    ) {
+        Ok(_) => panic!("a plaintext proxy cannot accept a TLS proxy endpoint"),
+        Err(error) => error,
+    };
+    assert!(error.is_tls(), "unexpected error {error:?}");
+    let first = proxy.join().expect("proxy joins");
+    assert_eq!(first.first(), Some(&0x16), "first bytes were {first:?}");
+    assert!(!first.windows(7).any(|window| window == b"CONNECT"));
+}
