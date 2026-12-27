@@ -6,9 +6,9 @@ ignored cases. `Ported` retains the recorded count convention; the H2 library
 row excludes its one upstream-ignored case. The gate compares `--list` with
 `Reference count`, checks the exclusion cap, and refuses `not ported` rows.
 
-Local regressions (`h2_975`, `wake_loss_is_detected`, and the wake-driven
-flow-control exchange) and the local HTTP/1 wire profile suite are separate
-rows and do not inflate inherited counts.
+Local regressions (`h2_975`, `wake_loss_is_detected`, the wake-driven
+flow-control exchange, and the fork regression suite) and the local HTTP/1 wire
+profile suite are separate rows and do not inflate inherited counts.
 
 | Fork | Suite | Source file | Reference count | Ported | Excluded | Status | Command | Covering test |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -87,6 +87,7 @@ port change.
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | h2 | h2#975 bidirectional deadlock | `tests/h2-tests/tests/h2_975.rs` | 2 | 2 | 0 | ported | `cargo test -p h2-tests --test h2_975` | self |
 | shared | wake loss detection | `crates/laputa-protocol-test-support` | 1 | 1 | 0 | ported | `cargo test --manifest-path crates/laputa-protocol-test-support/Cargo.toml wake_loss_is_detected` | self |
+| h2 | fork regressions | `tests/h2-tests/tests/fork_regressions.rs` | 7 | 7 | 0 | ported | `cargo test -p h2-tests --test fork_regressions` | self |
 
 ## Reference inventory
 
