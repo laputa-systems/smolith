@@ -21,15 +21,6 @@ HTTP findings use the H12T prefix and stay in [docs/h12tiny/TODO.md](docs/h12tin
 - **Fix with:** none
 - **Effort:** S
 
-### SMOL-33 · P3 · Release the response shutdown handle to h12tiny-client-sync 0.9 consumers
-
-- **Area:** HTTP client
-- **Where:** `crates/h12tiny-client-sync/src/lib.rs`; parked branch `backport/h12tiny-0.9-response-shutdown` (`448a24c`, based on the 0.9.0 release commit `a46e540`)
-- **Problem:** #12 added the shutdown-only handle for a blocking response body on main. ctrs uses the published h12tiny-client-sync 0.9.0, so a cancelled pull still waits out a stalled body read until the read deadline. The backport branch carries the same handle onto 0.9.0, but it has not been verified or published.
-- **Recommendation:** Either publish the backport as a 0.9 patch release or move ctrs to the next release that contains #12, then delete the branch.
-- **Fix with:** none
-- **Effort:** S
-
 ### SMOL-17 · P4 · Lint baseline: the Hyper fork inherits the upstream clippy restriction group and make lint reports about 2,400 diagnostics
 
 - **Area:** lint baseline
@@ -45,24 +36,6 @@ HTTP findings use the H12T prefix and stay in [docs/h12tiny/TODO.md](docs/h12tin
 - **Where:** benchmarks/twelve-dollar/tests/cancel-macos.sh; benchmarks/twelve-dollar/tests/cancel-smoke.sh; benchmarks/twelve-dollar/tests/summarize-latency.sh
 - **Problem:** These executable test fixtures have no documented or automated invocation found by name. The Twelve Dollar benchmark was retired on 2026-12-09 (docs/roadmap.md, 7b18173), which preserves the benchmark directory, its useful tests and recorded results as historical material and does not authorize deleting them, so whether manual invocation of these fixtures remains a maintained entry point is still undecided.
 - **Recommendation:** Owner decision: if manual invocation is still wanted, document and maintain the entry points; otherwise mark them as unmaintained historical material. Do not remove them without a superseding owner decision, since the retirement note preserves the tests.
-- **Fix with:** dead-code-archaeology
-- **Effort:** S
-
-### SMOL-26 · P4 · Check external use of the authenticated system TLS helper
-
-- **Area:** TLS client
-- **Where:** crates/h12tiny-tls-system/src/lib.rs
-- **Problem:** system_client_config_with_auth is public and has no identified workspace caller; published consumers may rely on it.
-- **Recommendation:** Check published consumer use and retain the API unless its removal is justified.
-- **Fix with:** dead-code-archaeology
-- **Effort:** S
-
-### SMOL-27 · P4 · Check external use of HTTP utility conveniences
-
-- **Area:** HTTP utilities
-- **Where:** crates/h12tiny-util/src/lib.rs
-- **Problem:** The public static_bytes, RequestFactory and replayable_value helpers have no identified workspace callers; published consumers may rely on them.
-- **Recommendation:** Check published consumer use and retain the APIs unless removal is justified.
 - **Fix with:** dead-code-archaeology
 - **Effort:** S
 
