@@ -9,6 +9,9 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Forge installs itself as the rustc wrapper for its builds; the runner
+  # does not install kache for the repository's configured wrapper.
+  RUSTC_WRAPPER: ''
 
 defaults:
   run:
@@ -34,17 +37,14 @@ jobs:
         with:
           toolchain: nightly-2026-11-09
           components: rust-src
-      - uses: laputa-systems/buildlib/setup@v0.17.0
+      - uses: $/.github/actions/forge
+      - id: forge
+        uses: laputa-systems/buildlib/forge-restore@v0.17.0
         with:
-          tools: kache
-          lock: .github/tools.lock.json
-      - id: repomod-kache
-        uses: laputa-systems/buildlib/kache-restore@v0.17.0
-        with:
-          target: native
+          target: aarch64-apple-darwin
       - name: test
         run: cargo test --workspace
-      - uses: laputa-systems/buildlib/kache-save@v0.17.0
+      - uses: laputa-systems/buildlib/forge-save@v0.17.0
         with:
-          key: ${{ steps.repomod-kache.outputs.key }}
-          cache-hit: ${{ steps.repomod-kache.outputs.cache-hit }}
+          key: ${{ steps.forge.outputs.key }}
+          cache-hit: ${{ steps.forge.outputs.cache-hit }}
