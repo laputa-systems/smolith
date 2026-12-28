@@ -7,13 +7,16 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31'
         - 'laputa-systems/buildlib@v0.17.0'
+        - 'laputa-systems/forge@2914a14f032a79daf3342f867559837444f4f196'
     '.github/workflows/lint.yml':
         - 'actions/checkout@v7.0.1'
         - 'laputa-systems/buildlib@v0.17.0'
+        - 'laputa-systems/forge@2914a14f032a79daf3342f867559837444f4f196'
     '.github/workflows/macos.yml':
         - 'actions/checkout@v7.0.1'
         - 'dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31'
         - 'laputa-systems/buildlib@v0.17.0'
+        - 'laputa-systems/forge@2914a14f032a79daf3342f867559837444f4f196'
 dependencies:
     'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9':
         ref: 'v6.1.0'
@@ -30,6 +33,13 @@ dependencies:
         commit: 'sha1-d915a31d3cb64096b97269d1c7dd6373c82e7d31'
         owner_id: 1940490
         repo_id: 260749683
+    'laputa-systems/buildlib@e8fc4e6f1d9f1e1f34ced0924faf5b3fbd363660':
+        ref: 'v0.17.0'
+        commit: 'sha1-e8fc4e6f1d9f1e1f34ced0924faf5b3fbd363660'
+        owner_id: 283495689
+        repo_id: 1455604523
+        uses:
+            - 'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9'
     'laputa-systems/buildlib@v0.17.0':
         ref: 'v0.17.0'
         commit: 'sha1-e8fc4e6f1d9f1e1f34ced0924faf5b3fbd363660'
@@ -37,3 +47,10 @@ dependencies:
         repo_id: 1455604523
         uses:
             - 'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9'
+    'laputa-systems/forge@2914a14f032a79daf3342f867559837444f4f196':
+        ref: 'main'
+        commit: 'sha1-2914a14f032a79daf3342f867559837444f4f196'
+        owner_id: 283495689
+        repo_id: 1493453285
+        uses:
+            - 'laputa-systems/buildlib@e8fc4e6f1d9f1e1f34ced0924faf5b3fbd363660'

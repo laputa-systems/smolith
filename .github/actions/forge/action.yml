@@ -1,0 +1,47 @@
+name: Forge
+description: Install the native musl runtime and the locked fleet Forge with its exact nightly
+inputs:
+  lock:
+    description: Buildlib tools lock containing the Forge release pin
+    default: .github/tools.lock.json
+runs:
+  using: composite
+  steps:
+    - name: Native musl runtime
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends musl
+        # Rust's musl-host compiler and Cargo also need a musl libgcc_s.
+        # Install only in Ubuntu's musl loader search path, never GNU's.
+        arch=$(uname -m)
+        case "$arch" in
+          x86_64) sha=393dcd32629f06d7d85409c272d142d0c082772d10b87ef55ee82f47de3be637 ;;
+          aarch64) sha=369aaa6e9d099a737bad6dd3e6c2fe7bb1547ca26d22b94ee0411228f709b403 ;;
+          *) echo "::error::unsupported runner architecture $arch"; exit 1 ;;
+        esac
+        rt=$(mktemp -d "$RUNNER_TEMP/forge-musl.XXXXXX")
+        trap 'rm -rf "$rt"' EXIT
+        url="https://dl-cdn.alpinelinux.org/alpine/v3.24/main/$arch/libgcc-15.2.0-r5.apk"
+        curl -fsSL "$url" -o "$rt/libgcc.apk"
+        printf '%s  %s\n' "$sha" "$rt/libgcc.apk" | sha256sum -c -
+        tar --ignore-zeros -xzf "$rt/libgcc.apk" -C "$rt" usr/lib/libgcc_s.so.1
+        sudo install -m 0644 "$rt/usr/lib/libgcc_s.so.1" "/usr/lib/$arch-linux-musl/libgcc_s.so.1"
+    - name: Linux forged toolchain
+      if: runner.os == 'Linux'
+      uses: laputa-systems/forge/setup@2914a14f032a79daf3342f867559837444f4f196
+      with:
+        lock: ${{ inputs.lock }}
+    - name: macOS forge tool
+      if: runner.os == 'macOS'
+      uses: laputa-systems/buildlib/setup@v0.17.0
+      with:
+        tools: forge
+        lock: ${{ inputs.lock }}
+    - name: cargo runs forge
+      shell: bash
+      run: |
+        mkdir -p "$RUNNER_TEMP/forge-cargo"
+        ln -sf "$(command -v forge)" "$RUNNER_TEMP/forge-cargo/cargo"
+        printf '%s\n' "$RUNNER_TEMP/forge-cargo" >> "$GITHUB_PATH"

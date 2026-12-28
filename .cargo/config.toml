@@ -1,3 +1,9 @@
+[build]
+# Compile through kache, as the host config in ~/.cargo/config.toml does.
+# Cargo resolves a bare rustc-wrapper name on PATH or in $CARGO_HOME/bin;
+# forge builds replace this wrapper for their own compilations.
+rustc-wrapper = "kache"
+
 [source.crates-io]
 replace-with = "stuff"
 
