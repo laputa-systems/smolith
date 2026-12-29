@@ -5,6 +5,7 @@ HTTP findings use the H12T prefix and stay in [docs/h12tiny/TODO.md](docs/h12tin
 
 ### SMOL-15 · P3 · Hyper FFI and capi are compiled but neither executed nor consumed
 
+- **Decision:** [SMOL-15/ffi](work/decisions/SMOL-15-ffi.json)
 - **Area:** Needs owner · Hyper FFI
 - **Where:** crates/laputa-hyper-futures-lite/src/ffi/, crates/laputa-hyper-futures-lite/capi/, .github/workflows/ci.yml:50
 - **Problem:** CI compiles the ffi feature under RUSTFLAGS=--cfg hyper_unstable_ffi (cargo check, ci.yml:50-51) but no repository check runs its tests or builds capi, and no workspace crate or documented consumer uses the C API. It is inherited upstream surface with no evidence that it works in this fork.
@@ -32,6 +33,7 @@ HTTP findings use the H12T prefix and stay in [docs/h12tiny/TODO.md](docs/h12tin
 
 ### SMOL-24 · P4 · Decide whether manually invoked benchmark fixtures remain supported
 
+- **Decision:** [SMOL-24/fixtures](work/decisions/SMOL-24-fixtures.json)
 - **Area:** benchmark tooling
 - **Where:** benchmarks/twelve-dollar/tests/cancel-macos.sh; benchmarks/twelve-dollar/tests/cancel-smoke.sh; benchmarks/twelve-dollar/tests/summarize-latency.sh
 - **Problem:** These executable test fixtures have no documented or automated invocation found by name. The Twelve Dollar benchmark was retired on 2026-12-09 (docs/roadmap.md, 7b18173), which preserves the benchmark directory, its useful tests and recorded results as historical material and does not authorize deleting them, so whether manual invocation of these fixtures remains a maintained entry point is still undecided.
