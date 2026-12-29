@@ -3,6 +3,8 @@ Next: 34
 
 HTTP findings use the H12T prefix and stay in [docs/h12tiny/TODO.md](docs/h12tiny/TODO.md). Their numbers are unchanged.
 
+This file remains the authoritative queue. The records in `work/tickets/` are a staged projection for cutover review, not a second writable queue; retain these descriptions and acceptance details until a reviewed cutover replaces them.
+
 ### SMOL-15 · P3 · Hyper FFI and capi are compiled but neither executed nor consumed
 
 - **Decision:** [SMOL-15/ffi](work/decisions/SMOL-15-ffi.json)
@@ -15,10 +17,10 @@ HTTP findings use the H12T prefix and stay in [docs/h12tiny/TODO.md](docs/h12tin
 
 ### SMOL-16 · P3 · CI verify job has no timeout
 
-- **Area:** Needs owner · CI
+- **Area:** CI
 - **Where:** .github/workflows/ci.yml:23; .github/workflows/macos.yml:18
 - **Problem:** The verify job runs make lint and make test with no timeout-minutes, and the separately dispatched macOS test job in .github/workflows/macos.yml has none either (the job moved out of ci.yml in 6903952). A hung accept_descriptor_exhaustion test before #24 held a Linux runner for over an hour before it was cancelled by hand.
-- **Recommendation:** Owner decision on CI work: add timeout-minutes to the verify job in ci.yml and the macos job in macos.yml, sized from recent run durations (about 6 minutes for verify) with headroom.
+- **Recommendation:** Add timeout-minutes to the verify job in ci.yml and the macos job in macos.yml, sized from recent run durations with headroom. Routine timeout sizing is delegated; the former six-minute observation is historical.
 - **Fix with:** none
 - **Effort:** S
 

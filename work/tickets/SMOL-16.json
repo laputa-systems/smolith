@@ -1,0 +1,1 @@
+{"kind":"ticket","priority":"P3","ref":{"id":"SMOL-16","repo":"laputa-systems/smolith"},"scope":[".github/workflows/ci.yml",".github/workflows/macos.yml"],"state":"open","title":"CI verify job has no timeout","version":2}

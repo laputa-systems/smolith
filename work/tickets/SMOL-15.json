@@ -1,0 +1,1 @@
+{"decision_ids":["SMOL-15/ffi"],"kind":"ticket","priority":"P3","ref":{"id":"SMOL-15","repo":"laputa-systems/smolith"},"scope":["crates/laputa-hyper-futures-lite/src/ffi","crates/laputa-hyper-futures-lite/capi",".github/workflows/ci.yml"],"state":"open","title":"Hyper FFI and capi are compiled but neither executed nor consumed","version":2}
