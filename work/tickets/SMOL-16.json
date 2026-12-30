@@ -1,16 +1,1 @@
-{
-  "kind": "ticket",
-  "version": 2,
-  "ref": {
-    "repo": "laputa-systems/smolith",
-    "id": "SMOL-16"
-  },
-  "title": "CI verify job has no timeout",
-  "priority": "P3",
-  "state": "open",
-  "problem": "The verify job runs make lint and make test with no timeout-minutes, and the separately dispatched macOS test job in .github/workflows/macos.yml has none either (the job moved out of ci.yml in 6903952). A hung accept_descriptor_exhaustion test before #24 held a Linux runner for over an hour before it was cancelled by hand. Where: .github/workflows/ci.yml:23; .github/workflows/macos.yml:18. Area: Needs owner · CI.",
-  "recommendation": "Owner decision on CI work: add timeout-minutes to the verify job in ci.yml and the macos job in macos.yml, sized from recent run durations (about 6 minutes for verify) with headroom.",
-  "decision_ids": [
-    "SMOL-16/ci-timeouts"
-  ]
-}
+{"decision_ids":["SMOL-16/ci-timeouts"],"done_when":["Compare timeout budgets with measured job durations and show that verify and the separate macOS test job each have bounded execution. Retain the same steps and triggers. Validate the workflows and require evidence of successful normal runs before closing."],"kind":"ticket","priority":"P3","problem":"The verify job runs make lint and make test with no timeout-minutes, and the separately dispatched macOS test job in .github/workflows/macos.yml has none either (the job moved out of ci.yml in 6903952). A hung accept_descriptor_exhaustion test before #24 held a Linux runner for over an hour before it was cancelled by hand. Where: .github/workflows/ci.yml:23; .github/workflows/macos.yml:18. Area: Needs owner · CI.","recommendation":"Owner decision on CI work: add timeout-minutes to the verify job in ci.yml and the macos job in macos.yml, sized from recent run durations (about 6 minutes for verify) with headroom.","ref":{"id":"SMOL-16","repo":"laputa-systems/smolith"},"scope":[".github/workflows/ci.yml",".github/workflows/macos.yml"],"state":"open","title":"CI verify job has no timeout","version":2}
