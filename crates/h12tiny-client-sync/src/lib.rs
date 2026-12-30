@@ -17,7 +17,9 @@
 //! origin-form target, or an absolute-form target for a plain `http` origin
 //! sent through an explicit proxy. Responses own their blocking body reader;
 //! dropping a body closes its connection unless keep-alive is on and the
-//! response was read to the end of its length-delimited body.
+//! response was read to the end of its length-delimited body. Every response
+//! carries a [`ResponseHead`] extension with the status line and head bytes as
+//! received.
 
 use std::borrow::Cow;
 use std::error::Error as StdError;
@@ -210,6 +212,48 @@ impl fmt::Debug for Tunnel {
 pub struct ProxyResponse {
     pub status: StatusCode,
     pub headers: HeaderMap,
+}
+
+/// The status line and header block of a response, as received.
+///
+/// `http::Response` keeps only the parsed status code, version, and headers,
+/// so a server's custom reason phrase and the original header block are
+/// otherwise lost. This client attaches the received head to every response's
+/// extensions; read it with [`ResponseHead::from_response`] or
+/// `response.extensions().get::<ResponseHead>()`. It spans the status line
+/// through the blank line that ends the head, keeping the received line
+/// endings, reason phrase, and folded header lines; body bytes are never
+/// included. An informational response before the final head is not included.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResponseHead {
+    raw: Box<[u8]>,
+    /// Length of the status line without its line ending.
+    status_line_end: usize,
+}
+
+impl ResponseHead {
+    /// Returns the head attached to `response` by this client's request methods.
+    pub fn from_response<B>(response: &Response<B>) -> Option<&Self> {
+        response.extensions().get()
+    }
+
+    /// Returns the received head bytes through the blank line that ends it.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.raw
+    }
+
+    /// Returns the received status line without its line ending.
+    pub fn status_line(&self) -> &[u8] {
+        &self.raw[..self.status_line_end]
+    }
+
+    /// Returns the bytes after the status code and space, or `None` when the line ends there.
+    pub fn reason_phrase(&self) -> Option<&[u8]> {
+        let mut fields = self.status_line().splitn(3, |byte| *byte == b' ');
+        fields.next()?;
+        fields.next()?;
+        fields.next()
+    }
 }
 
 /// Maximum compressed bytes read from a response body per pull.
@@ -701,7 +745,8 @@ impl Client {
                 .map_err(remap_proxy_error)?;
             let head = buffered.drain(..head_end.end).collect::<Vec<_>>();
             buffered.drain(..head_end.delimiter);
-            let (status, _, headers) = parse_response_head(&head).map_err(remap_proxy_error)?;
+            let ParsedHead { status, headers, .. } =
+                parse_response_head(&head).map_err(remap_proxy_error)?;
             if status.is_informational() && status != StatusCode::SWITCHING_PROTOCOLS {
                 continue;
             }
@@ -2226,9 +2271,15 @@ fn read_response(
             }
         })?;
         response_started = true;
-        let head = buffered.drain(..head_end.end).collect::<Vec<_>>();
-        buffered.drain(..head_end.delimiter);
-        let (status, version, headers) = parse_response_head(&head)?;
+        let raw_head = buffered
+            .drain(..head_end.end + head_end.delimiter)
+            .collect::<Vec<_>>();
+        let ParsedHead {
+            status,
+            version,
+            headers,
+            status_line_end,
+        } = parse_response_head(&raw_head[..head_end.end])?;
         // RFC 9112 interim responses do not carry a message body. Continue
         // until the final response while retaining any bytes already read.
         if status.is_informational() && status != StatusCode::SWITCHING_PROTOCOLS {
@@ -2278,6 +2329,10 @@ fn read_response(
         *response.status_mut() = status;
         *response.version_mut() = version;
         *response.headers_mut() = headers;
+        response.extensions_mut().insert(ResponseHead {
+            raw: raw_head.into_boxed_slice(),
+            status_line_end,
+        });
         return Ok(response);
     }
 }
@@ -2308,13 +2363,24 @@ fn read_response_head(
     }
 }
 
-fn parse_response_head(head: &[u8]) -> Result<(StatusCode, Version, HeaderMap), Error> {
+/// Parsed fields of one received HTTP/1.x response head.
+#[derive(Debug)]
+struct ParsedHead {
+    status: StatusCode,
+    version: Version,
+    headers: HeaderMap,
+    /// Length of the status line without its line ending.
+    status_line_end: usize,
+}
+
+fn parse_response_head(head: &[u8]) -> Result<ParsedHead, Error> {
     let mut lines = head.split(|byte| *byte == b'\n');
-    let status_line = lines
-        .next()
-        .map(strip_line_crlf)
-        .transpose()?
-        .ok_or_else(|| response_error("malformed HTTP response status line"))?;
+    let status_line = strip_line_crlf(
+        lines
+            .next()
+            .ok_or_else(|| response_error("malformed HTTP response status line"))?,
+    )?;
+    let status_line_end = status_line.len();
     let status_line = std::str::from_utf8(status_line)
         .map_err(|_| response_error("HTTP response status line was not ASCII"))?;
     let mut fields = status_line.splitn(3, ' ');
@@ -2370,7 +2436,12 @@ fn parse_response_head(head: &[u8]) -> Result<(StatusCode, Version, HeaderMap), 
             .map_err(|_| response_error("HTTP response header value was invalid"))?;
         headers.append(name, value);
     }
-    Ok((status, version, headers))
+    Ok(ParsedHead {
+        status,
+        version,
+        headers,
+        status_line_end,
+    })
 }
 
 fn strip_line_crlf(line: &[u8]) -> Result<&[u8], Error> {
@@ -3601,14 +3672,16 @@ mod tests {
         ] {
             let end = super::find_head_end_delimited(head).expect("mixed terminator");
             let parsed = super::parse_response_head(&head[..end.end]).expect("mixed head parses");
-            assert_eq!(parsed.0, expected_status);
+            assert_eq!(parsed.status, expected_status);
             assert_eq!(&head[end.end + end.delimiter..], expected_body);
         }
     }
 
     #[test]
     fn folded_header_lines_unfold_into_one_value() {
-        let (status, _, headers) = super::parse_response_head(
+        let super::ParsedHead {
+            status, headers, ..
+        } = super::parse_response_head(
             b"HTTP/1.1 200 OK\nWWW-Authenticate: Digest\n realm=\"git\",\n\tnonce=\"abc\"\nX-Empty: value\n   ",
         )
         .expect("folded head parses");

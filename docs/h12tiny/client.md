@@ -155,6 +155,18 @@ to accept and as NPH CGI scripts send them. A stray carriage return inside a
 line, or a continuation line with no preceding header, fails with
 `ErrorKind::Response`.
 
+Every response carries a `ResponseHead` extension with its status line and
+head bytes as received, through the blank line that ends the head. Read it
+with `ResponseHead::from_response(&response)` or
+`response.extensions().get::<ResponseHead>()`. `status_line()` returns the
+received status line without its line ending, `reason_phrase()` returns the
+bytes after the status code and its separating space, and `as_bytes()`
+returns the whole head with its original line endings. A server's
+non-canonical reason phrase is therefore preserved, and when `decode` removes
+`Content-Encoding` and `Content-Length` from the parsed headers the received
+head still carries them. An informational response before the final head is
+not included.
+
 With the optional `decode` feature, `Builder::decode_content(true)`
 transparently decodes one `Content-Encoding` of `gzip`, `x-gzip`, or
 `deflate` as the body streams, using `zlib-rs`. Decoding is off by default.

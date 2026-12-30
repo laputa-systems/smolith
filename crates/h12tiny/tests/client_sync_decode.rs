@@ -3,7 +3,7 @@
 use std::io::{Read, Write};
 use std::time::Duration;
 
-use h12tiny::client_sync::{Client, ErrorKind};
+use h12tiny::client_sync::{Client, ErrorKind, ResponseHead};
 use http::Request;
 
 #[path = "support/sync_server.rs"]
@@ -116,6 +116,24 @@ fn decoding_is_off_by_default_and_identity_stays_raw() {
     let mut body = Vec::new();
     response.body_mut().read_to_end(&mut body).unwrap();
     assert_eq!(body, DATA);
+    server.join().unwrap();
+}
+
+#[test]
+fn decoded_response_keeps_the_received_head_with_its_encoding_header() {
+    let (port, server) = serve_response(fixed_response("gzip", GZIP));
+    let response = get(port, &Client::builder().decode_content(true).build())
+        .expect("encoded response succeeds");
+    assert!(response.headers().get("content-encoding").is_none());
+    let head = ResponseHead::from_response(&response).expect("received head");
+    assert_eq!(head.status_line(), b"HTTP/1.1 200 OK");
+    assert_eq!(head.reason_phrase(), Some(b"OK".as_slice()));
+    let expected = format!(
+        "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+        GZIP.len()
+    );
+    assert_eq!(head.as_bytes(), expected.as_bytes());
+    drop(response);
     server.join().unwrap();
 }
 
