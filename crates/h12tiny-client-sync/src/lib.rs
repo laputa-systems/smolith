@@ -19,6 +19,7 @@
 //! dropping a body closes its connection unless keep-alive is on and the
 //! response was read to the end of its length-delimited body.
 
+use std::borrow::Cow;
 use std::error::Error as StdError;
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -696,10 +697,10 @@ impl Client {
             .map_err(|error| Error::from_io(ErrorKind::Proxy, error))?;
         let mut buffered = Vec::new();
         loop {
-            let (end, delimiter) = read_response_head(&mut connection, &mut buffered)
+            let head_end = read_response_head(&mut connection, &mut buffered)
                 .map_err(remap_proxy_error)?;
-            let head = buffered.drain(..end).collect::<Vec<_>>();
-            buffered.drain(..delimiter);
+            let head = buffered.drain(..head_end.end).collect::<Vec<_>>();
+            buffered.drain(..head_end.delimiter);
             let (status, _, headers) = parse_response_head(&head).map_err(remap_proxy_error)?;
             if status.is_informational() && status != StatusCode::SWITCHING_PROTOCOLS {
                 continue;
@@ -2217,7 +2218,7 @@ fn read_response(
     let mut buffered = Vec::new();
     let mut response_started = false;
     loop {
-        let (end, delimiter) = read_response_head(&mut connection, &mut buffered).map_err(|error| {
+        let head_end = read_response_head(&mut connection, &mut buffered).map_err(|error| {
             if response_started || !buffered.is_empty() {
                 error
             } else {
@@ -2225,8 +2226,8 @@ fn read_response(
             }
         })?;
         response_started = true;
-        let head = buffered.drain(..end).collect::<Vec<_>>();
-        buffered.drain(..delimiter);
+        let head = buffered.drain(..head_end.end).collect::<Vec<_>>();
+        buffered.drain(..head_end.delimiter);
         let (status, version, headers) = parse_response_head(&head)?;
         // RFC 9112 interim responses do not carry a message body. Continue
         // until the final response while retaining any bytes already read.
@@ -2284,10 +2285,10 @@ fn read_response(
 fn read_response_head(
     connection: &mut DispatchConnection,
     buffered: &mut Vec<u8>,
-) -> Result<(usize, usize), Error> {
+) -> Result<HeadEnd, Error> {
     loop {
-        if let Some(end) = find_head_end_delimited(buffered) {
-            return Ok(end);
+        if let Some(head_end) = find_head_end_delimited(buffered) {
+            return Ok(head_end);
         }
         if buffered.len() >= MAX_RESPONSE_HEAD_BYTES {
             return Err(response_error(
@@ -2330,7 +2331,7 @@ fn parse_response_head(head: &[u8]) -> Result<(StatusCode, Version, HeaderMap), 
         .and_then(|status| StatusCode::from_u16(status).ok())
         .ok_or_else(|| response_error("HTTP response supplied an invalid status code"))?;
 
-    let mut unfolded: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    let mut folded: Vec<(&[u8], Cow<'_, [u8]>)> = Vec::new();
     for line in lines {
         let line = strip_line_crlf(line)?;
         if line.is_empty() {
@@ -2341,15 +2342,17 @@ fn parse_response_head(head: &[u8]) -> Result<(StatusCode, Version, HeaderMap), 
         // A continuation line (obs-fold: leading SP or HTAB) extends the previous header
         // value. RFC 9112 deprecates the form, but libcurl accepts it and some CGIs send it.
         if matches!(line.first(), Some(b' ' | b'\t')) {
-            let Some((_, value)) = unfolded.last_mut() else {
+            let Some((_, value)) = folded.last_mut() else {
                 return Err(response_error("malformed HTTP response header"));
             };
             let addition = trim_ows(line);
             if !addition.is_empty() {
-                if !trim_ows(value).is_empty() {
-                    value.push(b' ');
+                let mut joined = value.to_vec();
+                if !trim_ows(&joined).is_empty() {
+                    joined.push(b' ');
                 }
-                value.extend_from_slice(addition);
+                joined.extend_from_slice(addition);
+                *value = Cow::Owned(joined);
             }
             continue;
         }
@@ -2357,14 +2360,11 @@ fn parse_response_head(head: &[u8]) -> Result<(StatusCode, Version, HeaderMap), 
             .iter()
             .position(|byte| *byte == b':')
             .ok_or_else(|| response_error("malformed HTTP response header"))?;
-        unfolded.push((
-            line[..separator].to_vec(),
-            trim_ows(&line[separator + 1..]).to_vec(),
-        ));
+        folded.push((&line[..separator], Cow::Borrowed(trim_ows(&line[separator + 1..]))));
     }
     let mut headers = HeaderMap::new();
-    for (name, value) in unfolded {
-        let name = HeaderName::from_bytes(&name)
+    for (name, value) in folded {
+        let name = HeaderName::from_bytes(name)
             .map_err(|_| response_error("HTTP response header name was invalid"))?;
         let value = HeaderValue::from_bytes(&value)
             .map_err(|_| response_error("HTTP response header value was invalid"))?;
@@ -2435,31 +2435,46 @@ fn response_body_mode(
     })
 }
 
-#[cfg(test)]
-fn find_head_end(bytes: &[u8]) -> Option<usize> {
-    find_head_end_delimited(bytes).map(|(end, _)| end)
+/// The end of an HTTP response head in a buffered stream.
+struct HeadEnd {
+    /// Bytes from the start of the buffer up to (not including) the line break that ends the
+    /// last header line.
+    end: usize,
+    /// Bytes from `end` through the blank line that terminates the head.
+    delimiter: usize,
 }
 
-/// The position and length of the blank line that ends an HTTP head. The standard form is a
-/// CRLF blank line; some servers, notably NPH CGI scripts, end their lines with a bare LF, and
-/// libcurl accepts that too, so an LF-only blank line is recognized as well.
-fn find_head_end_delimited(bytes: &[u8]) -> Option<(usize, usize)> {
-    let crlf = bytes
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .map(|at| (at, 4));
-    let lf = bytes
-        .windows(2)
-        .position(|window| window == b"\n\n")
-        .map(|at| (at, 2));
-    match (crlf, lf) {
-        (Some(first), Some(second)) => Some(if first.0 <= second.0 {
-            first
-        } else {
-            second
-        }),
-        (first, second) => first.or(second),
+#[cfg(test)]
+fn find_head_end(bytes: &[u8]) -> Option<usize> {
+    find_head_end_delimited(bytes).map(|head_end| head_end.end)
+}
+
+/// Scans lines for the blank line that ends an HTTP head.
+///
+/// The standard form ends every line with CRLF; some servers, notably NPH CGI scripts, end
+/// their lines with a bare LF, and libcurl accepts that too. Each line may carry its own
+/// CRLF or LF ending, so a mixed head terminates at the first blank line of either form.
+/// The scan stops at the first `\n` that ends an empty line, without rescanning the buffer.
+fn find_head_end_delimited(bytes: &[u8]) -> Option<HeadEnd> {
+    let mut line_start = 0;
+    let mut last_content_end = 0;
+    for (index, byte) in bytes.iter().enumerate() {
+        if *byte != b'\n' {
+            continue;
+        }
+        let line = &bytes[line_start..index];
+        let is_blank = line.is_empty() || line == b"\r";
+        if is_blank {
+            return Some(HeadEnd {
+                end: last_content_end,
+                delimiter: index - last_content_end + 1,
+            });
+        }
+        let content = line.strip_suffix(b"\r").unwrap_or(line);
+        last_content_end = line_start + content.len();
+        line_start = index + 1;
     }
+    None
 }
 
 fn find_crlf(bytes: &[u8]) -> Option<usize> {
@@ -3504,11 +3519,23 @@ mod tests {
         assert!(first_read.ends_with(&body), "the first read holds the whole request");
     }
 
+    /// Joins the one-shot loopback server thread on drop so a failing assertion does not leave
+    /// it blocked in `accept`.
+    struct ServerThread(Option<std::thread::JoinHandle<()>>);
+
+    impl Drop for ServerThread {
+        fn drop(&mut self) {
+            if let Some(handle) = self.0.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
     #[test]
     fn lf_only_head_and_folded_header_are_accepted() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        let server = std::thread::spawn(move || {
+        let _server = ServerThread(Some(std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut input = [0_u8; 4096];
             let _ = stream.read(&mut input).unwrap();
@@ -3517,7 +3544,7 @@ mod tests {
                     b"HTTP/1.1 401 Unauthorized\nWWW-Authenticate: Basic realm=\"git\"\nWWW-Authenticate: Digest\n\trealm=\"git\",\n nonce=\"abc\"\nContent-Length: 2\n\nno",
                 )
                 .unwrap();
-        });
+        })));
 
         let request = Request::builder()
             .uri(format!("http://{address}/repo/info/refs"))
@@ -3543,20 +3570,40 @@ mod tests {
         let mut body = Vec::new();
         response.body_mut().read_to_end(&mut body).unwrap();
         assert_eq!(body, b"no");
-        server.join().unwrap();
     }
 
     #[test]
     fn crlf_terminator_wins_over_an_lf_body_first_byte() {
         let head = b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n\nabc";
-        let (end, delimiter) = super::find_head_end_delimited(head).expect("terminator");
-        assert_eq!(delimiter, 4);
-        assert_eq!(&head[end + delimiter..], b"\nabc");
+        let end = super::find_head_end_delimited(head).expect("terminator");
+        assert_eq!(end.delimiter, 4);
+        assert_eq!(&head[end.end + end.delimiter..], b"\nabc");
 
         let lf_head = b"HTTP/1.1 200 OK\nContent-Length: 4\n\n\nabc";
-        let (end, delimiter) = super::find_head_end_delimited(lf_head).expect("terminator");
-        assert_eq!(delimiter, 2);
-        assert_eq!(&lf_head[end + delimiter..], b"\nabc");
+        let end = super::find_head_end_delimited(lf_head).expect("terminator");
+        assert_eq!(end.delimiter, 2);
+        assert_eq!(&lf_head[end.end + end.delimiter..], b"\nabc");
+    }
+
+    #[test]
+    fn mixed_line_endings_terminate_the_head() {
+        for (head, expected_status, expected_body) in [
+            (
+                b"HTTP/1.1 200 OK\nContent-Length: 4\n\r\nrest".as_slice(),
+                http::StatusCode::OK,
+                b"rest".as_slice(),
+            ),
+            (
+                b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\nrest".as_slice(),
+                http::StatusCode::OK,
+                b"rest".as_slice(),
+            ),
+        ] {
+            let end = super::find_head_end_delimited(head).expect("mixed terminator");
+            let parsed = super::parse_response_head(&head[..end.end]).expect("mixed head parses");
+            assert_eq!(parsed.0, expected_status);
+            assert_eq!(&head[end.end + end.delimiter..], expected_body);
+        }
     }
 
     #[test]
