@@ -148,6 +148,13 @@ replayed. Truncated fixed-length or chunked responses surface
 `InvalidData`; a timeout surfaces `TimedOut` or `WouldBlock`. Dropping the
 body closes the socket, and `shutdown_handle()` wakes a blocked read.
 
+A response head may end with a CRLF blank line or a bare-LF blank line (each
+line choosing its own ending), and an obs-fold continuation line (leading SP
+or HTAB) extends the previous header value, as RFC 9112 permits recipients
+to accept and as NPH CGI scripts send them. A stray carriage return inside a
+line, or a continuation line with no preceding header, fails with
+`ErrorKind::Response`.
+
 With the optional `decode` feature, `Builder::decode_content(true)`
 transparently decodes one `Content-Encoding` of `gzip`, `x-gzip`, or
 `deflate` as the body streams, using `zlib-rs`. Decoding is off by default.
