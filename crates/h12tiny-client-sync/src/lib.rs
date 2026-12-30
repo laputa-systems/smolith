@@ -3546,6 +3546,44 @@ mod tests {
         server.join().unwrap();
     }
 
+    #[test]
+    fn crlf_terminator_wins_over_an_lf_body_first_byte() {
+        let head = b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n\nabc";
+        let (end, delimiter) = super::find_head_end_delimited(head).expect("terminator");
+        assert_eq!(delimiter, 4);
+        assert_eq!(&head[end + delimiter..], b"\nabc");
+
+        let lf_head = b"HTTP/1.1 200 OK\nContent-Length: 4\n\n\nabc";
+        let (end, delimiter) = super::find_head_end_delimited(lf_head).expect("terminator");
+        assert_eq!(delimiter, 2);
+        assert_eq!(&lf_head[end + delimiter..], b"\nabc");
+    }
+
+    #[test]
+    fn folded_header_lines_unfold_into_one_value() {
+        let (status, _, headers) = super::parse_response_head(
+            b"HTTP/1.1 200 OK\nWWW-Authenticate: Digest\n realm=\"git\",\n\tnonce=\"abc\"\nX-Empty: value\n   ",
+        )
+        .expect("folded head parses");
+        assert_eq!(status, http::StatusCode::OK);
+        assert_eq!(headers.get_all("www-authenticate").iter().count(), 1);
+        assert_eq!(
+            headers["www-authenticate"],
+            "Digest realm=\"git\", nonce=\"abc\""
+        );
+        assert_eq!(headers["x-empty"], "value");
+    }
+
+    #[test]
+    fn malformed_head_lines_stay_rejected() {
+        let orphan =
+            super::parse_response_head(b"HTTP/1.1 200 OK\n\torphaned: value").expect_err("a fold without a header");
+        assert_eq!(orphan.kind(), ErrorKind::Response);
+        let stray = super::parse_response_head(b"HTTP/1.1 200 OK\r\nHeader: a\rb")
+            .expect_err("a bare carriage return inside a line");
+        assert_eq!(stray.kind(), ErrorKind::Response);
+    }
+
     const OK_TWO_BYTES: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
 
     struct Plan {
