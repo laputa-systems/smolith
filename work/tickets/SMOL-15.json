@@ -1,0 +1,16 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/smolith",
+    "id": "SMOL-15"
+  },
+  "title": "Hyper FFI and capi are compiled but neither executed nor consumed",
+  "priority": "P3",
+  "state": "open",
+  "problem": "CI compiles the ffi feature under RUSTFLAGS=--cfg hyper_unstable_ffi (cargo check, ci.yml:50-51) but no repository check runs its tests or builds capi, and no workspace crate or documented consumer uses the C API. It is inherited upstream surface with no evidence that it works in this fork. Where: crates/laputa-hyper-futures-lite/src/ffi/, crates/laputa-hyper-futures-lite/capi/, .github/workflows/ci.yml:50. Area: Needs owner · Hyper FFI.",
+  "recommendation": "Owner decision: either remove the ffi feature, src/ffi and capi from the fork, or keep them and add an executed FFI test lane (cargo test --features ffi under the unstable cfg) to CI.",
+  "decision_ids": [
+    "SMOL-15/hyper-ffi"
+  ]
+}

@@ -39,7 +39,7 @@ Runtime crates share the version in `Cargo.toml`. HTTP crates share a separate v
 - [docs/BASELINES.md](docs/BASELINES.md) records the idle, wake, and TCP figures.
 - [docs/LEDGER.md](docs/LEDGER.md) is the historical upstream issue, pull request, and advisory snapshot.
 - [docs/h12tiny/](docs/h12tiny/) holds the HTTP stack's guides: architecture, client, server, TLS, application layer, features, limits, and fork verification. Its router is [docs/h12tiny/AGENTS.md](docs/h12tiny/AGENTS.md).
-- [TODO.md](TODO.md) holds current findings and deferred work.
+- [work/tickets](work/tickets) holds current findings and deferred work.
 - [UPSTREAM.toml](UPSTREAM.toml) is the provenance map.
 - [SECURITY.md](SECURITY.md) is the reporting path.
 

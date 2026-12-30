@@ -6,7 +6,7 @@ This is the single plan for this repository: all current and future work, and th
 
 - **Maintenance and consumer work; no standalone benchmark campaign queued.** Runtime and HTTP correctness, compatibility, release work and consumer fixes remain in scope.
 - **Twelve Dollar retired by owner direction (2026-12-09).** Drop the old HTTP benchmark campaign. M2, M3, M4, E1, O1 and C1 are no longer queued, and host availability does not reopen them. This is cancellation, not completed qualification or acceptance.
-- **Backlog:** [TODO.md](../TODO.md) retains the current findings. Consumer work includes SMOL-30 for ctrs and SMOL-31 for Stats. SMOL-32 still needs its recorded owner decision; retiring the benchmark does not choose a connection-reuse design.
+- **Backlog:** [work/tickets](../work/tickets) retains the current findings. Consumer work includes SMOL-30 for ctrs and SMOL-31 for Stats. SMOL-32 still needs its recorded owner decision; retiring the benchmark does not choose a connection-reuse design.
 - **Protocol direction (owner, 2026-12-18):** HTTP/1.1 is the fleet transport and improves from consumer findings; HTTP/2 is maintenance only; HTTP/3 is unscheduled until a consumer needs it. See [Protocol direction](#protocol-direction).
 - **Next:** the Stats agent adopts `Builder::keep_alive` and marks its uploads `Replayable` (SMOL-31 and SMOL-32 landed). Otherwise select a concrete library or consumer requirement from that backlog when requested. Do not replace Twelve Dollar with another benchmark campaign or revive its measurement, attribution, comparison or optimization sequence through a generic resume request.
 - **Evidence:** preserve the benchmark implementation, tests and recorded results as historical material. The retirement changes neither library behavior nor its verification requirements.
@@ -42,3 +42,5 @@ The [full former plan](https://github.com/laputa-systems/smolith/blob/afa03ae843
 - No ticket recorded: HTTP/3 and QUIC, under the entry condition in [Protocol direction](#protocol-direction).
 - No ticket recorded: assess stable Hyper event and metrics observability.
 - No ticket recorded: decide whether `Serve::production()` needs a separate idle keep-alive bound.
+
+HTTP findings use the H12T prefix and stay in [docs/h12tiny/TODO.md](h12tiny/TODO.md).
