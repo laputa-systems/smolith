@@ -6,7 +6,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
 use std::time::Duration;
 
-use h12tiny::client_sync::{Client, ErrorKind, Proxy, ProxyResponse};
+use h12tiny::client_sync::{Client, ErrorKind, Proxy, ProxyResponse, ResponseHead};
 use http::header::HeaderValue;
 use http::Request;
 
@@ -801,4 +801,64 @@ fn connect_tunnel_times_out_waiting_for_a_silent_origin_and_closes_cleanly() {
     drop(tunnel);
     let head = proxy.join().expect("proxy joins");
     assert!(String::from_utf8_lossy(&head).starts_with("CONNECT origin.example:443 "));
+}
+
+#[test]
+fn response_head_extension_preserves_the_received_status_line() {
+    let (address, server) = serve_once(
+        b"HTTP/1.1 500 Intentional Breakage\r\nContent-Length: 2\r\nX-Note: kept\r\n\r\nno",
+    );
+    let request = Request::builder()
+        .uri(format!("http://{address}/repo/info/refs"))
+        .body(Vec::new())
+        .unwrap();
+    let mut response = Client::new().request(request).expect("request succeeds");
+    assert_eq!(response.status(), http::StatusCode::INTERNAL_SERVER_ERROR);
+    let head = ResponseHead::from_response(&response).expect("response carries its received head");
+    assert_eq!(head.status_line(), b"HTTP/1.1 500 Intentional Breakage");
+    assert_eq!(head.reason_phrase(), Some(b"Intentional Breakage".as_slice()));
+    assert_eq!(
+        head.as_bytes(),
+        b"HTTP/1.1 500 Intentional Breakage\r\nContent-Length: 2\r\nX-Note: kept\r\n\r\n"
+    );
+    let mut body = Vec::new();
+    response.body_mut().read_to_end(&mut body).unwrap();
+    assert_eq!(body, b"no");
+    server.join().expect("server joins");
+}
+
+#[test]
+fn response_head_extension_reports_a_status_line_without_a_reason_phrase() {
+    let (address, server) = serve_once(b"HTTP/1.1 200\r\nContent-Length: 0\r\n\r\n");
+    let request = Request::builder()
+        .uri(format!("http://{address}/"))
+        .body(Vec::new())
+        .unwrap();
+    let response = Client::new().request(request).expect("request succeeds");
+    let head = ResponseHead::from_response(&response).expect("received head");
+    assert_eq!(head.status_line(), b"HTTP/1.1 200");
+    assert_eq!(head.reason_phrase(), None);
+    assert_eq!(head.as_bytes(), b"HTTP/1.1 200\r\nContent-Length: 0\r\n\r\n");
+    server.join().expect("server joins");
+}
+
+#[test]
+fn response_head_extension_describes_only_the_final_response() {
+    let (address, server) = serve_once(
+        b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 418 Short And Stout\nContent-Length: 0\n\n",
+    );
+    let request = Request::builder()
+        .uri(format!("http://{address}/"))
+        .body(Vec::new())
+        .unwrap();
+    let response = Client::new().request(request).expect("request succeeds");
+    assert_eq!(response.status(), http::StatusCode::IM_A_TEAPOT);
+    let head = ResponseHead::from_response(&response).expect("received head");
+    assert_eq!(head.status_line(), b"HTTP/1.1 418 Short And Stout");
+    assert_eq!(head.reason_phrase(), Some(b"Short And Stout".as_slice()));
+    assert_eq!(
+        head.as_bytes(),
+        b"HTTP/1.1 418 Short And Stout\nContent-Length: 0\n\n"
+    );
+    server.join().expect("server joins");
 }
