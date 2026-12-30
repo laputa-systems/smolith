@@ -1,0 +1,18 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/smolith",
+    "id": "SMOL-24"
+  },
+  "title": "Decide whether manually invoked benchmark fixtures remain supported",
+  "priority": "P4",
+  "state": "open",
+  "problem": "These executable test fixtures have no documented or automated invocation found by name. The Twelve Dollar benchmark was retired on 2026-12-09 (docs/roadmap.md, 7b18173), which preserves the benchmark directory, its useful tests and recorded results as historical material and does not authorize deleting them, so whether manual invocation of these fixtures remains a maintained entry point is still undecided.",
+  "recommendation": "Owner decision: if manual invocation is still wanted, document and maintain the entry points; otherwise mark them as unmaintained historical material. Do not remove them without a superseding owner decision, since the retirement note preserves the tests.",
+  "scope": [
+    "benchmarks/twelve-dollar/tests/cancel-macos.sh",
+    "benchmarks/twelve-dollar/tests/cancel-smoke.sh",
+    "benchmarks/twelve-dollar/tests/summarize-latency.sh"
+  ]
+}
