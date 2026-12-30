@@ -862,3 +862,24 @@ fn response_head_extension_describes_only_the_final_response() {
     );
     server.join().expect("server joins");
 }
+
+#[test]
+fn response_head_extension_keeps_folded_lines_as_received() {
+    let wire = b"HTTP/1.1 401 Unauthorized\nWWW-Authenticate: Digest\n realm=\"git\",\n\tnonce=\"abc\"\nContent-Length: 0\n\n";
+    let (address, server) = serve_once(wire);
+    let request = Request::builder()
+        .uri(format!("http://{address}/"))
+        .body(Vec::new())
+        .unwrap();
+    let response = Client::new().request(request).expect("request succeeds");
+    assert_eq!(response.status(), http::StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        response.headers()["www-authenticate"],
+        "Digest realm=\"git\", nonce=\"abc\""
+    );
+    let head = ResponseHead::from_response(&response).expect("received head");
+    assert_eq!(head.status_line(), b"HTTP/1.1 401 Unauthorized");
+    assert_eq!(head.reason_phrase(), Some(b"Unauthorized".as_slice()));
+    assert_eq!(head.as_bytes(), wire);
+    server.join().expect("server joins");
+}

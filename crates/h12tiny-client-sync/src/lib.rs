@@ -237,8 +237,7 @@ impl ResponseHead {
         response.extensions().get()
     }
 
-    /// Returns the received head bytes: the status line, every header line,
-    /// and the blank line that ends the head.
+    /// Returns the received head bytes through the blank line that ends it.
     pub fn as_bytes(&self) -> &[u8] {
         &self.raw
     }
@@ -248,8 +247,7 @@ impl ResponseHead {
         &self.raw[..self.status_line_end]
     }
 
-    /// Returns the bytes after the status code and its separating space, or
-    /// `None` when the status line ended at the status code.
+    /// Returns the bytes after the status code and space, or `None` when the line ends there.
     pub fn reason_phrase(&self) -> Option<&[u8]> {
         let mut fields = self.status_line().splitn(3, |byte| *byte == b' ');
         fields.next()?;
